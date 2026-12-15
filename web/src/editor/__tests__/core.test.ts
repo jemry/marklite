@@ -147,6 +147,11 @@ describe('Annotations (zero-pollution, comment-safe & cross-node restore)', () =
     const marksBefore = host.querySelectorAll('mark.ml-ann[data-ann-id="ann_cross_1"]');
     expect(marksBefore.length).toBeGreaterThanOrEqual(2);
 
+    // Zero-pollution iron rule: getMarkdown() MUST NEVER serialize <mark class="ml-ann"> into Markdown body!
+    const serializedBody = (ed.storage as unknown as { markdown: { getMarkdown: () => string } }).markdown.getMarkdown();
+    expect(serializedBody).not.toContain('<mark');
+    expect(serializedBody).toContain('**毫秒级**');
+
     removeAnnotationMarkById(ed, 'ann_cross_1');
     expect(host.querySelectorAll('mark.ml-ann').length).toBe(0);
 

@@ -50,6 +50,16 @@ export const AnnotationMark = Mark.create({
 
   renderHTML({ HTMLAttributes }) {
     return ['mark', mergeAttributes({ class: 'ml-ann' }, HTMLAttributes), 0];
+  },
+
+  addStorage() {
+    return {
+      markdown: {
+        // Zero-pollution iron rule: never emit <mark class="ml-ann"> HTML tags into Markdown body!
+        serialize: { open: '', close: '', mixable: true },
+        parse: {}
+      }
+    };
   }
 });
 

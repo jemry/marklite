@@ -1,54 +1,69 @@
 # MarkLite
 
-> 轻量、极速、贴合 macOS 原生美学的类 Typora Markdown 编辑器，内置多模型 AI 定制能力与零侵入划词批注。
+> 轻量、极速、贴合 macOS 原生美学的类 Typora 多标签文档工作台 —— 原生支持 Markdown / JSON / TXT / 代码高亮与 HTML 沙箱预览，内置防丢版本时间机器、多模型 AI 总结解释与零污染划词批注。
 
+![Version](https://img.shields.io/badge/Version-v0.2.0-169460)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift)
-![Bundle Size](https://img.shields.io/badge/App%20Size-~5.7%20MB-34C759)
+![DMG Size](https://img.shields.io/badge/DMG-~4.1%20MB%20(App%20~7.4%20MB)-34C759)
+![Tests](https://img.shields.io/badge/Tests-Unit%20%2B%20Property%20%2B%20E2E-007AFF)
 ![License](https://img.shields.io/badge/License-MIT-007AFF)
 
-![MarkLite 浅色主题实景](docs/screenshots/01-editor-light.png)
+![MarkLite 多标签浅色主题实景](docs/screenshots/01-editor-light.png)
 
 ---
 
 ## 核心特性
 
-### 1. macOS 原生体验与多标签多格式工作台
-- **仅 ~7.4 MB 安装包**：采用 **Swift 6 + AppKit + 系统 WKWebView** 混合架构，无需打包冗余 Chromium，零外部 Swift 依赖，10 秒即可本地编译出原生 `.app`。
-- **Notepad++ 风格多开标签页**：支持同时打开多份文档（`⌘T` 新建、`⌘W` 关闭、`⌃Tab` / `⌘1~9` 极速切签），关闭自动持久化会话与未保存草稿，重启无损恢复。
-- **多格式轻量分流（零臃肿）**：
-  - **Markdown（`.md`/`.mdx`）**：所见即所得 + YAML Frontmatter 属性卡 + `⌘/` 源码模式；
-  - **JSON / TXT / 代码文件（`.json`/`.txt`/`.js`/`.ts`/`.yaml`/`.py` 等）**：带行号可编辑工作区、JSON 实时语法诊断与一键格式化/压缩、`lowlight` 语法高亮预览及一键复制全文，批注强制外部侧存（原文件 100% 零污染）；
-  - **HTML（`.html`/`.htm`）**：零系统权限隔离沙箱预览（`sandbox="allow-scripts"`）+ 一键切换源码视图与系统浏览器打开。
-- **贴合原生视觉与交互**：`NSVisualEffectView` 原生毛玻璃侧边栏、双击顶部标题栏原生放大/还原窗口、macOS 系统设置风格浅色毛玻璃偏好设置窗口（`⌘,`）、文件/文件夹/图片直接拖拽即开。
-- **本地防丢版本历史（`⌘Y`）**：在首次编辑前、`⌘S` 保存、AI 写回前及回退前自动生成外部侧存快照，支持手动星标里程碑、红绿行级 LCS Diff 对比与一键无损回退。
+### 1. macOS 原生质感与多开标签工作台
+- **极速轻量（DMG 仅 ~4.1 MB / App ~7.4 MB）**：采用 **Swift 6 + AppKit + 系统 WKWebView** 混合架构，零第三方 Swift 依赖、不捆绑冗余 Chromium，冷启动毫秒级响应，10 秒即可本地编译出原生 `.app`。
+- **Notepad++ 风格多开标签页**：支持单窗口并行打开多份不同格式文档（`⌘T` / `⌘N` 新建、`⌘W` 关闭、`⌃Tab` 或 `⌘⇧[` / `⌘⇧]` 顺序切签、`⌘1~9` 直达标签），重复打开同一路径自动聚焦去重；退出或关闭时自动持久化会话与**未保存草稿**（`~/.marklite/session.json`），下次启动无损恢复。
+- **纯正 macOS 原生交互**：
+  - `NSVisualEffectView` 原生毛玻璃侧边栏 + **macOS 系统设置风格浅色毛玻璃偏好设置窗口（`⌘,`）**；
+  - **双击顶部标题栏 / 标签栏空白区**原生放大铺满屏幕或还原窗口（自动遵循系统「双击窗口标题栏」偏好），按住移动 `≥4pt` 丝滑拖动窗口；
+  - 支持直接从 Finder / 桌面 / IDE **拖拽单文件、多文件、文件夹或图片**进入窗口即开；
+  - **左下角合一实时字数统计**：常态显示全文总字数与总行数，划选任意正文、代码或预览内容时实时切换为 **`已选 X / Y 字`**（跨行同步显示 `已选 M / N 行`）。
 
-### 2. 类 Typora 所见即所得 + AI 时代 Markdown 兼容
-- **经典双主题**：内置 Typora 风格 **GitHub 浅色** 与 **Night 深色** 主题，支持源码模式一键切换（`⌘/`）、专注模式（`⌘⇧F`）、文内查找替换（`⌘F`）、原生导出纯净多页 PDF / 自包含 HTML。
-- **YAML Frontmatter 属性卡片**：打开 `SKILL.md`、`CLAUDE.md`、`AGENTS.md` 或博客文章时，自动解析顶部 `--- ... ---` 为可折叠双列属性卡片，支持切换原码编辑并 100% 无损写回。
-- **AI 时代语法全兼容**：
-  - **GitHub Alerts / Obsidian Callouts**（`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）五色原生提示卡；
-  - **AI 规则伪 XML 标签防吞**：自动保护 `<rule>`、`<example>`、`<instructions>` 等规则标签不被编辑器吞掉，同时原生支持 `<details><summary>` 折叠块；
-  - **代码块、公式与图表**：100+ 语言语法高亮 + 右上角语言角标与一键复制、KaTeX 数学公式（`$$...$$` / ```` ```math ````）、Mermaid 流程图实时预览、可视化表格增删行列浮条、`⌘V` 粘贴截图自动落盘至 `./assets/`。
+### 2. 多格式轻量分流（一专多能，绝不臃肿）
+- **Markdown（`.md` / `.markdown` / `.mdx`）**：类 Typora 所见即所得 + 可折叠 YAML Frontmatter 属性卡 + `⌘/` 源码模式无缝往返。
+- **JSON / TXT / 代码文件（`.json` / `.jsonc` / `.txt` / `.log` / `.js` / `.ts` / `.yaml` / `.py` / `.sh` / `.sql` 等）**：
+  - 独立带行号可编辑工作区，支持 2 空格 `Tab` / `Shift+Tab` 缩进、自动折行开关与**一键复制全文**；
+  - **JSON 专属能力**：实时语法诊断（精确提示错误位置）+ **✨ 一键格式化（2 空格）** + **⇄ 单行压缩** + 顶层键值自动映射至左侧大纲点击跳转；
+  - **语法高亮预览**：基于 `lowlight` 零 XSS AST 渲染器一键切换只读高亮视图。
+- **HTML 安全沙箱预览（`.html` / `.htm`）**：在剥离系统桥接与跨源权限的隔离沙箱（`<iframe sandbox="allow-scripts">`，无 `allow-same-origin`）中安全渲染报告与网页产物，支持一键切换 HTML 源码编辑或唤起系统默认浏览器打开。
 
-### 3. 零侵入划词批注（评论、标色、书签、AI 解释）
-- 选中正文点击**右键**或使用快捷键：标红（`⌘⇧R`）、标蓝（`⌘⇧B`）、荧光高亮（`⌘⇧H`）、波浪下划线（`⌘⇧U`）、评论（`⌘⇧M`）、标签（`⌘⇧T`）、书签（`⌘D`）、AI 生成解释（`⌘⇧E`）。
-- 贴合光标的 **macOS 毛玻璃悬浮评论/标签输入框**，正文零排版挤压，Hover 悬浮查看详情。
-- 默认以隐藏注释块 `<!-- marklite-annotations: {...} -->` 写入 `.md` 文件最末尾（GitHub / Typora 打开完全不可见，拷贝单文件不丢批注），也可在设置中切换「外部侧存」实现原文件 0 改动。
-- 左侧「标记」面板汇总全文批注，支持**一键复制改稿 Prompt** 或 **✦ AI 按批注自动改稿**。
+### 3. 本地防丢版本历史与无损回退（`⌘Y`）
+- **五重自动快照兜底**：在「首次编辑落盘前基线」「`⌘S` 手动保存」「AI 总结/改稿写回前」「每 3 分钟大幅编辑增量」及「执行回退前」自动将纯净快照侧存至 `~/.marklite/history/`（不污染原文档与 Git 工作区）。
+- **星标里程碑与红绿 Diff 对比**：支持随时输入备注手动锁定星标版本（`★` 永不自动淘汰），内置行级 **LCS 红绿差异对比** / **该版完整原文预览**、**在新标签页打开历史版本** 及 **一键无损回退**（回退前自动备份当前最新现场，随时可撤回）。
 
-### 4. 可定制多模型 AI 工作流
-- **多模型配置中心**：支持 DeepSeek、本地 Ollama 及所有 OpenAI 协议兼容接口；网络请求由 Swift 原生 `URLSession` SSE 流式直连，彻底规避 CORS；API Key 仅保存在本机 `~/.marklite/config.json`，永不入仓。
-- **自定义 AI 指令模板**：自由增删 Prompt 模板（如总结选中数据、整理表格、润色、中英互译），实时同步到右键菜单，流式输出 Diff 预览卡片支持「插入下方 / 替换选中 / 复制 / 取消」。
-- **文档侧边栏 Copilot（`⌘⇧A`）**：基于当前文档上下文连续追问，支持一键将回答插入正文末尾。
+### 4. 类 Typora 深度兼容、纯净复制与全场景插图
+- **全场景图片粘贴与拖入**：
+  - 支持系统截图直接 `⌘V`、在 Finder 中对本地图片 `⌘C` 后进编辑器 `⌘V`、直接拖入 `.png/.jpg/.webp/.svg/.gif` 图片，在所见即所得与源码模式（`⌘/`）下均可用；
+  - **草稿与纯相对路径保护**：已保存文档自动拷入同级 `./assets/` 并在 Markdown 中仅保存干净的 `![](./assets/xxx.png)` 相对路径；**未命名草稿**同样支持直接贴图（暂存至 `~/.marklite/draft-assets/`，首次 `⌘S` 保存时自动迁移至文档同级 `./assets/` 并无感改写路径）。
+- **纯净表格/正文复制（`⌘C` vs `⌘⇧C`）**：
+  - **`⌘C`（纯净文本）**：彻底解决富文本/表格复制吐出 `<table>` HTML 标签痛点——单格选区复制纯文字，跨多格/多行选区自动输出标准 **`\t` 制表符分列 + `\n` 换行分行** 纯文本（粘贴至微信、飞书、Excel/Numbers、终端均整齐对齐，0 HTML 噪音）；
+  - **`⌘⇧C`（复制为 Markdown）**：右键或快捷键一键将选区（含局部表格行）序列化为标准 GFM 管道表与 Markdown 语法。
+- **AI 时代语法全兼容**：YAML Frontmatter 双列属性卡、GitHub Alerts / Obsidian Callouts（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）、AI 提示词伪 XML 标签（`<rule>` / `<example>`）防吞保护、`<details>` 折叠块、KaTeX 公式、严格安全模式 Mermaid 图表与可视化表格行列工具条。
+
+### 5. 零污染划词批注与多模型 AI 工作流
+- **零挤压划词批注**：选中任意文本右键即可标红（`⌘⇧R`）、标蓝（`⌘⇧B`）、荧光高亮（`⌘⇧H`）、波浪下划线（`⌘⇧U`）、毛玻璃悬浮框写评论（`⌘⇧M`）、打标签（`⌘⇧T`）、加书签（`⌘D`）或让 AI 生成术语解释（`⌘⇧E`）。
+- **严格零污染铁律**：Markdown 支持「尾部隐藏注释块 `<!-- marklite-annotations: {...} -->`」或「外部侧存」；**JSON / TXT / 代码文件强制锁定外部侧存**（SHA-256 键隔离在 `~/.marklite/annotations/`），确保原文件 100% 合法且零额外字符。
+- **macOS 毛玻璃多模型设置中心（`⌘,`）**：
+  - 采用「左磨砂导航 + 左列表右白卡详情分栏」原生布局，内置 **DeepSeek / OpenAI / 硅基流动 / 本地 Ollama** 一键填充胶囊；
+  - 请求走 Swift 原生 `URLSession` SSE 流式直连免跨域，支持 **`⚡ 测试连接` 实时探测往返耗时**；API Key 默认掩码保护（支持 `👁 显示明文` 切换），本机配置文件强制锁定 **`0600` 权限**；
+  - 支持自定义多条右键 **AI 指令模板**（可单独绑定专属模型、选区/全文范围、插入下方/替换选中/仅预览模式），写回正文自动解析渲染完整 GFM 富表格与多级标题块。
 
 ---
 
-## 更多界面预览
+## 界面实景预览
 
-| Night 深色主题 + 右侧 Copilot + 左侧批注标记 | 多模型与自定义 AI 指令配置中心 |
+| Night 深色主题 + 多标签 + 右侧 Copilot | macOS 原生浅色毛玻璃偏好设置窗口 (`⌘,`) |
 | :---: | :---: |
-| ![Night + Copilot](docs/screenshots/02-editor-night-copilot.png) | ![AI Settings](docs/screenshots/03-settings-ai.png) |
+| ![Night + Copilot](docs/screenshots/02-editor-night-copilot.png) | ![Frosted Glass Settings](docs/screenshots/03-settings-ai.png) |
+
+| 本地防丢版本历史 · 红绿行级 LCS Diff 与一键无损回退 (`⌘Y`) |
+| :---: |
+| ![Version History & Diff Rollback](docs/screenshots/04-version-history.png) |
 
 ---
 
@@ -56,19 +71,22 @@
 
 | 功能 | 快捷键 | 功能 | 快捷键 |
 | :--- | :--- | :--- | :--- |
-| 保存 / 打开 / 新建 | `⌘S` / `⌘O` / `⌘N` | 切换源码模式 | `⌘/` |
-| 查找与替换 | `⌘F` | 专注模式 | `⌘⇧F` |
-| 切换左侧栏 | `⌘⇧L` | 切换 AI Copilot | `⌘⇧A` |
-| 打开 AI 与偏好设置 | `⌘,` | 在浏览器打开链接 | `⌘ + 点击` |
+| 新建标签页 / 打开文件（支持多选） | `⌘T` (`⌘N`) / `⌘O` | 保存当前文档并记录版本快照 | `⌘S` |
+| 关闭当前标签页 | `⌘W` | 顺序切换标签 / 直达第 1~9 标签 | `⌃⇥` (`⌘⇧[` `]`) / `⌘1~9` |
+| 版本历史对比与无损回退 | `⌘Y` | 切换所见即所得 / 源码视图 | `⌘/` |
+| 纯净文本 / 表格分列复制 | `⌘C` | 复制选中内容为 Markdown | `⌘⇧C` |
+| 粘贴截图 / 访达本地图片 | `⌘V` | 全文查找与替换 / 专注模式 | `⌘F` / `⌘⇧F` |
+| 折叠左侧栏 / 唤起右侧 Copilot | `⌘⇧L` / `⌘⇧A` | 打开毛玻璃偏好设置窗口 | `⌘,` |
 | 标红 / 标蓝 / 高亮 / 下划线 | `⌘⇧R` / `⌘⇧B` / `⌘⇧H` / `⌘⇧U` | 评论 / 标签 / 书签 / AI 解释 | `⌘⇧M` / `⌘⇧T` / `⌘D` / `⌘⇧E` |
+| 窗口最大化铺满 / 还原尺寸 | `双击顶部标题栏空白区` | 在系统默认浏览器打开外链 | `⌘ + 点击链接` |
 
 ---
 
 ## 下载与安装（macOS 13+，无需本地编译）
 
-1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v*-macOS-arm64.dmg`（或 `.zip`）；
+1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.2.0-macOS-arm64.dmg`（或 `.zip`）；
 2. 打开 `.dmg`，将 `MarkLite.app` 拖入 `Applications` 文件夹；
-3. **首次打开解除 macOS 隔离提示**（因使用免费自签名，未购 Apple 公证证书，只需执行一次）：
+3. **首次打开解除 macOS 隔离提示**（因采用开源免费自签名，只需在终端执行一次）：
    ```bash
    xattr -cr /Applications/MarkLite.app
    ```
@@ -82,10 +100,10 @@
 # 1. 安装前端依赖
 cd web && npm install && cd ..
 
-# 2. 一键构建 MarkLite.app（约 5~10 秒）
+# 2. 一键构建 MarkLite.app（约 5~10 秒，产物位于 build/MarkLite.app）
 ./scripts/build_app.sh
 
-# 3. 安装到「应用程序」
+# 3. 安装到系统「应用程序」目录
 cp -R build/MarkLite.app /Applications/
 ```
 
@@ -95,42 +113,58 @@ cp -R build/MarkLite.app /Applications/
 
 ```text
 marklite/
-├── native/                     # Swift 6 + AppKit + WKWebView 原生外壳
-│   ├── Info.plist              # macOS .md/.markdown/.mdx 文件关联配置
+├── native/                              # Swift 6 + AppKit + WKWebView 原生层（零第三方依赖）
+│   ├── Info.plist                       # v0.2.0 多格式文件关联 (.md/.json/.txt/.html/代码)
 │   └── Sources/MarkLite/
-│       ├── main.swift          # 单实例 AppDelegate、原生菜单栏与文件打开事件
-│       ├── MainWindowController.swift  # 毛玻璃窗口、拖拽拦截、WKUIDelegate、本地资源协议
-│       └── WebBridge.swift     # 文件读写、Finder 定位、PDF/HTML 导出、原生 SSE 流式 AI
-├── web/                        # Vite + TypeScript + TipTap (ProseMirror) 编辑器层
+│       ├── main.swift                   # 单实例 AppDelegate、原生菜单栏 (⌘T/⌘W/⌘Y) 与文件打开路由
+│       ├── MainWindowController.swift   # 毛玻璃窗口、全格式文件/文件夹/图片拖拽拦截、安全资源协议
+│       └── WebBridge.swift              # 0600 权限隔离存储、版本快照库、草稿图片迁移、原生 SSE 流式 AI
+├── web/                                 # Vite + TypeScript + TipTap (ProseMirror) 编辑器与工作台层
+│   ├── e2e/
+│   │   └── marklite.spec.ts             # Playwright 真实浏览器端到端 UI 回归测试套件（7 大核心场景）
 │   └── src/
-│       ├── main.ts             # 编辑器主控、快捷键、自动保存、毛玻璃悬浮评论框
-│       ├── bridge.ts           # WKWebView Promise 通信桥接
-│       ├── editor/             # Frontmatter 卡片、零挤压批注、AI 时代 MD Decoration 插件
-│       ├── ai/                 # 流式 AI 服务与设置弹窗
-│       └── styles/             # macOS 原生样式与 Typora GitHub/Night 双主题
+│       ├── main.ts                      # 多标签调度、双击标题栏缩放、防丢快照触发器、全场景插图
+│       ├── bridge.ts                    # WKWebView Promise 通信桥接与浏览器虚拟文件系统回退
+│       ├── tabs/TabManager.ts           # Notepad++ 风格多标签状态机、路径去重与草稿会话恢复
+│       ├── history/VersionHistory.ts    # 多版本快照去重、星标保留淘汰算法与行级 LCS Diff 引擎
+│       ├── editor/
+│       │   ├── FileFormat.ts            # 多格式识别、JSON 语法诊断/格式化与有效字数统计
+│       │   ├── CleanClipboard.ts        # ⌘C 纯净文本 / 表格 TSV 分列与 GFM Markdown 剪贴板序列化器
+│       │   ├── LocalImageExtension.ts   # 无污染本地/草稿图片 NodeView 渲染与首次保存路径重写
+│       │   ├── Annotations.ts           # 跨节点零挤压划词批注与 HTML 注释尾块安全转义
+│       │   ├── Frontmatter.ts           # YAML Frontmatter 提取与双列属性卡片渲染
+│       │   ├── AiMarkdownCompat.ts      # GitHub Alerts 卡片与伪 XML 标签防吞保护
+│       │   └── __tests__/               # Vitest 单元测试 (core.test.ts) + fast-check 属性测试 (properties.test.ts)
+│       ├── ai/
+│       │   ├── AiService.ts             # 多模型流式对话管理
+│       │   └── ConfigModal.ts           # macOS 原生浅色毛玻璃偏好设置窗口（左列表右白卡分栏 + 连通性检测）
+│       ├── utils/security.ts            # HTML 转义与外部 URL / 本地媒体资源白名单校验
+│       └── styles/                      # macOS 原生浅色毛玻璃样式系统与 Typora GitHub/Night 双主题
 ├── scripts/
-│   ├── build_app.sh            # 一键构建 MarkLite.app
-│   └── precommit_check.sh      # 提交前隐私/合规/类型/单测/Swift 五重门禁
-├── AGENTS.md                   # 工程规范与提交约束
-└── LICENSE                     # MIT License
+│   ├── build_app.sh                     # 一键编译构建与签名 MarkLite.app
+│   └── precommit_check.sh               # 提交前隐私/合规/TS类型/单测+属性测试/Swift 五重门禁
+├── AGENTS.md                            # 工程架构红线与提交规范
+└── LICENSE                              # MIT License
 ```
 
 ---
 
-## 质量门禁与测试
+## 质量门禁与三层自动化测试
 
-项目内置五重提交前强制检查（本地 `.git/hooks/pre-commit` 与 GitHub Actions CI 自动执行）：
+项目内置五重提交前强制检查（本地 `.git/hooks/pre-commit` 与 GitHub Actions CI 自动执行）以及三层自动化验证体系：
 
 ```bash
+# 1. 运行五重提交门禁（隐私路径扫描 + LICENSE 合规 + tsc 严格类型 + Vitest 单测与属性测试 + Swift 6 类型检查）
 ./scripts/precommit_check.sh
+
+# 2. 运行真实浏览器 Playwright E2E UI 自动化回归测试
+cd web && npm run test:ui
 ```
 
-检查涵盖：
-1. **隐私与敏感信息扫描**：拦截 API Key、Token、私钥与本机绝对路径；
-2. **开源合规检查**：校验 `LICENSE` 完整性；
-3. **TypeScript 严格类型检查**（`tsc --noEmit`）；
-4. **Vitest 单元测试**（Frontmatter、零污染批注、AI 伪 XML 保护等核心逻辑）；
-5. **Swift 6 原生层语法校验**（`swiftc -typecheck`）。
+测试覆盖矩阵：
+1. **Vitest 单元测试（21 项）**：Frontmatter 无损往返、批注 `-->` 闭合符防截断、跨格式 JSON 校验格式化、版本历史淘汰与草稿图片路径重写、表格局部选区 `⌘C` 零 HTML 泄漏。
+2. **`fast-check` 属性测试（8 项随机不变量，1,500+ 随机样本）**：任意含恶意字符串的批注序列化幂等、任意多标签随机开/关/切/改状态机不崩溃且零串扰、任意多行文本 LCS Diff 100% 字节级精确重建、星标里程碑永不丢失、任意二维表格局部选区纯文本 TSV 保序且零 HTML 标签。
+3. **Playwright 端到端 UI 测试（7 组全链路场景）**：覆盖多标签会话持久化恢复、存储型 XSS 免疫、右键 AI 解释与富表格插入、JSON 诊断高亮与侧存零污染、左下角实时选中字数、版本历史红绿 Diff 回退、图片粘贴拖拽及毛玻璃设置中心全流程。
 
 ---
 
