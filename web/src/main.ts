@@ -58,8 +58,17 @@ import {
   isEditableFileEntry,
   supportsInlineAnnotationComment,
   validateJsonContent,
+  editableExtensions,
   type DocFormat
 } from './editor/FileFormat';
+import {
+  SEARCH_LIMITS,
+  buildPreview,
+  groupSearchHits,
+  isRelevantFsChange,
+  offsetOfLineColumn,
+  type SearchHit
+} from './projects/ProjectSearch';
 import {
   TabManager,
   type PersistedTabEntry,
@@ -77,6 +86,7 @@ import {
   type EntryKind
 } from './projects/FileOps';
 import {
+  IGNORED_DIR_NAMES,
   LOOSE_KEY,
   WorkspaceSessionStore,
   ancestorDirsWithin,
@@ -2655,6 +2665,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-side-tab]').forEach(btn => {
     const sideTab = btn.dataset.sideTab!;
     document.getElementById('pane-outline')!.classList.toggle('hidden', sideTab !== 'outline');
     document.getElementById('pane-files')!.classList.toggle('hidden', sideTab !== 'files');
+    document.getElementById('pane-search')!.classList.toggle('hidden', sideTab !== 'search');
     document.getElementById('pane-marks')!.classList.toggle('hidden', sideTab !== 'marks');
   });
 });
@@ -3669,6 +3680,7 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'f' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-focus')!.click(); }
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
   else if (k === 'o' && e.shiftKey) { e.preventDefault(); toggleProjectPop(); }
+  else if (k === 'k' && e.shiftKey) { e.preventDefault(); focusProjectSearch(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }
   else if (k === 'r' && e.shiftKey) { e.preventDefault(); applyAnnotation('red'); }
   else if (k === 'b' && e.shiftKey) { e.preventDefault(); applyAnnotation('blue'); }
@@ -3936,6 +3948,7 @@ async function switchProject(key: string) {
     await hydrateActiveWorkspace();
     mountActiveTabIntoEditors();
     renderProjectBar();
+    syncProjectWatchAndSearch();
     await refreshFileTree().catch(() => {});
   } finally {
     isSwitchingProject = false;
@@ -4158,6 +4171,184 @@ projectSwitchBtn.addEventListener('click', (e) => {
   toggleProjectPop();
 });
 
+// ── Project Full-Text Search & FS Auto-Refresh (P2) ──
+const searchInputEl = document.getElementById('project-search-input') as HTMLInputElement;
+const searchStatusEl = document.getElementById('project-search-status')!;
+const searchResultsEl = document.getElementById('project-search-results')!;
+const searchCaseBtn = document.getElementById('btn-search-case')!;
+let searchCaseSensitive = false;
+let searchSeq = 0;
+let searchTimer: number | null = null;
+let fsChangeTimer: number | null = null;
+
+function scheduleProjectSearch(delay = 250) {
+  if (searchTimer) window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null;
+    void runProjectSearch();
+  }, delay);
+}
+
+async function runProjectSearch() {
+  const seq = ++searchSeq;
+  const proj = activeProject();
+  const query = searchInputEl.value;
+  if (!proj) {
+    searchResultsEl.replaceChildren();
+    searchStatusEl.textContent = '请先打开项目：拖入文件夹，或在顶部项目菜单中添加';
+    return;
+  }
+  if (!query.trim()) {
+    searchResultsEl.replaceChildren();
+    searchStatusEl.textContent = '';
+    return;
+  }
+  const caseSensitive = searchCaseSensitive;
+  searchStatusEl.textContent = '搜索中…';
+  try {
+    const res = await invokeNative<{ matches?: SearchHit[]; fileCount?: number; truncated?: boolean }>('searchProject', {
+      root: proj.rootPath,
+      query,
+      caseSensitive,
+      exts: editableExtensions(),
+      ignoredDirs: [...IGNORED_DIR_NAMES],
+      limits: SEARCH_LIMITS
+    });
+    if (seq !== searchSeq) return; // a newer search superseded this one
+    renderSearchResults(proj.rootPath, query, caseSensitive, res.matches ?? [], res.fileCount ?? 0, Boolean(res.truncated));
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    searchResultsEl.replaceChildren();
+    searchStatusEl.textContent = `搜索失败：${errorText(e)}`;
+  }
+}
+
+function renderSearchResults(root: string, query: string, caseSensitive: boolean, hits: SearchHit[], fileCount: number, truncated: boolean) {
+  if (!hits.length) {
+    searchResultsEl.replaceChildren();
+    searchStatusEl.textContent = '没有找到匹配内容';
+    return;
+  }
+  searchStatusEl.textContent =
+    `${fileCount} 个文件中共 ${hits.length} 处匹配` + (truncated ? `（结果过多，仅显示前 ${hits.length} 处）` : '');
+  const nodes: HTMLElement[] = [];
+  for (const group of groupSearchHits(hits, root)) {
+    const head = document.createElement('div');
+    head.className = 'ml-search-file';
+    head.title = group.path;
+    const name = Object.assign(document.createElement('span'), {
+      className: 'ml-search-file-path',
+      textContent: `${fileIconFor(group.relPath)} ${group.relPath}`
+    });
+    const count = Object.assign(document.createElement('span'), {
+      className: 'ml-search-count',
+      textContent: String(group.hits.length)
+    });
+    head.append(name, count);
+    nodes.push(head);
+
+    for (const hit of group.hits) {
+      const row = document.createElement('div');
+      row.className = 'ml-search-hit';
+      row.dataset.path = hit.path;
+      row.dataset.line = String(hit.line);
+      const p = buildPreview(hit.text, hit.column, hit.length);
+      const snippet = document.createElement('span');
+      snippet.className = 'ml-search-snippet';
+      // Text nodes only: file content never reaches innerHTML
+      snippet.append(
+        document.createTextNode(`${p.leadingEllipsis ? '…' : ''}${p.before}`),
+        Object.assign(document.createElement('mark'), { textContent: p.match }),
+        document.createTextNode(`${p.after}${p.trailingEllipsis ? '…' : ''}`)
+      );
+      row.append(Object.assign(document.createElement('span'), { className: 'ml-search-line', textContent: String(hit.line) }), snippet);
+      row.addEventListener('click', () => void openSearchHit(hit, query, caseSensitive));
+      nodes.push(row);
+    }
+  }
+  searchResultsEl.replaceChildren(...nodes);
+}
+
+async function openSearchHit(hit: SearchHit, query: string, caseSensitive: boolean) {
+  const ok = await openFileAtPath(hit.path);
+  const tab = tabManager.getActiveTab();
+  if (!ok || tab.filePath !== hit.path) return;
+  // Pre-fill the find bar so the user can keep stepping through matches in this file
+  findBarEl.classList.remove('hidden');
+  findInput.value = query;
+  recomputeFindMatches();
+
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    // Rich mode has no line mapping: select the N-th rendered occurrence (approximate by design)
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.setStart(editor.view.dom, 0);
+    range.collapse(true);
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    const winFind = window as unknown as { find?: (s: string, cs?: boolean, back?: boolean, wrap?: boolean) => boolean };
+    for (let i = 0; i <= hit.occurrence; i++) {
+      if (!winFind.find?.(query, caseSensitive, false, false)) break;
+    }
+  } else {
+    const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    if (isCodeHighlightMode) toggleCodeHighlightPreview();
+    const start = offsetOfLineColumn(ta.value, hit.line, hit.column);
+    ta.focus();
+    ta.setSelectionRange(start, start + hit.length);
+    // Scroll the selected line to roughly the upper third of the viewport
+    const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+    scrollerEl.scrollTop = Math.max(0, ta.offsetTop + (hit.line - 1) * lineHeight - scrollerEl.clientHeight / 3);
+  }
+}
+
+function focusProjectSearch() {
+  sidebarEl.classList.remove('collapsed');
+  document.getElementById('btn-sidebar')!.classList.add('active');
+  document.querySelector<HTMLButtonElement>('[data-side-tab="search"]')?.click();
+  searchInputEl.focus();
+  searchInputEl.select();
+  if (!activeProject()) void runProjectSearch();
+}
+
+/** Point the native watcher at the active project and reset search results for it. */
+function syncProjectWatchAndSearch() {
+  const proj = activeProject();
+  if (proj) invokeNative('watchProject', { root: proj.rootPath }).catch(() => {});
+  else invokeNative('unwatchProject').catch(() => {});
+  searchResultsEl.replaceChildren();
+  searchStatusEl.textContent = '';
+  if (searchInputEl.value.trim() || !proj) scheduleProjectSearch(0);
+}
+
+searchInputEl.addEventListener('input', () => scheduleProjectSearch());
+searchInputEl.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    scheduleProjectSearch(0);
+  } else if (e.key === 'Escape') {
+    searchInputEl.blur();
+  }
+});
+searchCaseBtn.addEventListener('click', () => {
+  searchCaseSensitive = !searchCaseSensitive;
+  searchCaseBtn.classList.toggle('active', searchCaseSensitive);
+  scheduleProjectSearch(0);
+});
+
+onNativeEvent('fsChanged', (payload) => {
+  const proj = activeProject();
+  const { root, paths } = payload as { root?: string; paths?: string[] };
+  // Ignore events from a previously watched project and changes under ignored/hidden directories
+  if (!proj || root !== proj.rootPath || !(paths ?? []).some(isRelevantFsChange)) return;
+  if (fsChangeTimer) window.clearTimeout(fsChangeTimer);
+  fsChangeTimer = window.setTimeout(() => {
+    fsChangeTimer = null;
+    if (!isSwitchingProject && activeProject()?.id === proj.id) void refreshFileTree().catch(() => {});
+  }, 250);
+});
+
 // ── Bootstrap ──
 (async () => {
   try {
@@ -4172,6 +4363,7 @@ projectSwitchBtn.addEventListener('click', (e) => {
   applyConfigToUI();
   mountActiveTabIntoEditors();
   renderProjectBar();
+  syncProjectWatchAndSearch();
   if (activeProject() || looseTreeRoot) {
     void refreshFileTree().catch(() => {});
   }

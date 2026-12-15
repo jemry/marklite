@@ -81,6 +81,7 @@
         <div class="ml-seg" role="tablist">
           <button class="ml-seg-btn active" data-side-tab="outline">大纲</button>
           <button class="ml-seg-btn" data-side-tab="files">文件</button>
+          <button class="ml-seg-btn" data-side-tab="search">搜索</button>
           <button class="ml-seg-btn" data-side-tab="marks">标记 <span id="marks-count">0</span></button>
         </div>
 
@@ -98,6 +99,15 @@
             </div>
           </div>
           <div id="files-list" class="ml-files-list"></div>
+        </div>
+
+        <div class="ml-side-pane hidden" id="pane-search">
+          <div class="ml-search-bar">
+            <input id="project-search-input" class="ml-search-input" placeholder="在项目中搜索 (⌘⇧K)" spellcheck="false" autocomplete="off" />
+            <button class="ml-mini-btn" id="btn-search-case" title="区分大小写">Aa</button>
+          </div>
+          <div id="project-search-status" class="ml-search-status"></div>
+          <div id="project-search-results" class="ml-search-results"></div>
         </div>
 
         <div class="ml-side-pane hidden" id="pane-marks">

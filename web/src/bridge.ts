@@ -1,4 +1,5 @@
 // Clean Promise-based Bridge between WKWebView (JS) and Native macOS Swift Shell
+import { findMatchesInText } from './projects/ProjectSearch';
 
 export interface FileEntry {
   name: string;
@@ -228,6 +229,39 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     return entries as T;
+  }
+  if (action === 'searchProject') {
+    const root = String(payload.root || '').replace(/\/+$/, '');
+    const query = String(payload.query || '');
+    const exts = new Set(((payload.exts as string[]) || []).map(e => e.toLowerCase()));
+    const ignored = new Set((payload.ignoredDirs as string[]) || []);
+    const limits = (payload.limits || {}) as { maxMatches?: number; maxFiles?: number };
+    const maxMatches = limits.maxMatches ?? 500;
+    const maxFiles = limits.maxFiles ?? 200;
+    const vfs = readBrowserVfs();
+    const matches: unknown[] = [];
+    let fileCount = 0;
+    let truncated = false;
+    for (const path of Object.keys(vfs).sort()) {
+      if (!path.startsWith(`${root}/`)) continue;
+      const segs = path.slice(root.length + 1).split('/');
+      if (segs.some(seg => seg.startsWith('.') || ignored.has(seg))) continue;
+      if (!exts.has((path.split('.').pop() || '').toLowerCase())) continue;
+      const hits = findMatchesInText(vfs[path], query, Boolean(payload.caseSensitive));
+      if (!hits.length) continue;
+      if (fileCount >= maxFiles) { truncated = true; break; }
+      fileCount++;
+      for (const h of hits) {
+        if (matches.length >= maxMatches) { truncated = true; break; }
+        matches.push({ path, line: h.line, column: h.column, length: h.length, occurrence: h.occurrence, text: h.lineText });
+      }
+      if (truncated) break;
+    }
+    return { matches, fileCount, truncated } as T;
+  }
+  if (action === 'watchProject' || action === 'unwatchProject') {
+    // No file system to watch in the browser; E2E tests simulate `fsChanged` events directly
+    return { ok: true } as T;
   }
   // Project tree file operations: directories are implicit in the VFS (an empty one keeps a `.keep` marker)
   if (action === 'createEntry' || action === 'renamePath' || action === 'trashPath') {

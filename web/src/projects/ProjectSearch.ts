@@ -1,6 +1,6 @@
 // Project-wide full-text search (P2): pure matching, preview & grouping helpers, plus FS change filtering.
 // The native layer does the real scan off the main thread; findMatchesInText mirrors it for the browser fallback.
-import { IGNORED_DIR_NAMES, isPathInside, normalizeRootPath, relativeToRoot } from './ProjectWorkspace';
+import { IGNORED_DIR_NAMES, relativeToRoot } from './ProjectWorkspace';
 
 export const SEARCH_LIMITS = { maxMatches: 500, maxFiles: 200, maxFileBytes: 2 * 1024 * 1024 } as const;
 
@@ -108,9 +108,12 @@ export function groupSearchHits(hits: SearchHit[], root: string): SearchGroup[] 
     .sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true }));
 }
 
-/** An FSEvents path matters when it is inside the project and not under an ignored or hidden directory. */
-export function isRelevantFsChange(root: string, changedPath: string): boolean {
-  if (!isPathInside(root, changedPath)) return false;
-  const rel = relativeToRoot(root, normalizeRootPath(changedPath)) ?? '';
-  return !rel.split('/').some(seg => seg.startsWith('.') || IGNORED_DIR_NAMES.has(seg));
+/**
+ * An FSEvents change matters unless it is under an ignored or hidden directory.
+ * `relPath` is relative to the watched project root (the native watcher resolves symlinks such as /tmp -> /private/tmp).
+ */
+export function isRelevantFsChange(relPath: string): boolean {
+  const rel = relPath.replace(/^\/+|\/+$/g, '');
+  if (!rel) return true;
+  return !rel.split('/').some(seg => seg === '..' || seg.startsWith('.') || IGNORED_DIR_NAMES.has(seg));
 }

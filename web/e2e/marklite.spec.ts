@@ -705,4 +705,78 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('10. Project full-text search (grouping, XSS-safe preview, case toggle, jump) & FS auto-refresh', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const status = page.locator('#project-search-status');
+    const writeVfs = (path: string, content: string) =>
+      page.evaluate(([p, c]) => {
+        const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+        v[p] = c;
+        localStorage.setItem('marklite_vfs', JSON.stringify(v));
+      }, [path, content]);
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Loose mode: ⌘⇧K opens the search pane with a hint
+    await page.keyboard.press('Meta+Shift+K');
+    await expect(page.locator('#pane-search')).toBeVisible();
+    await expect(status).toContainText('请先打开项目');
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click();
+
+    // An external app writes files: changes under ignored dirs do not refresh, project changes do
+    await writeVfs('/projects/alpha/docs/notes.md', '第一行\n  需求：<img src=x onerror="window.__xss=1"> 需求\n');
+    await writeVfs('/projects/alpha/data.json', '{\n  "service": "marklite",\n  "qps": 12800\n}\n');
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/alpha', paths: ['node_modules/pkg'] }));
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/other', paths: ['docs'] }));
+    await page.waitForTimeout(500);
+    await expect(page.locator('[data-file-path="/projects/alpha/docs/notes.md"]')).toHaveCount(0);
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/alpha', paths: ['docs', ''] }));
+    await expect(page.locator('[data-file-path="/projects/alpha/docs/notes.md"]')).toBeVisible();
+    await expect(page.locator('[data-file-path="/projects/alpha/data.json"]')).toBeVisible();
+
+    // Search: grouped by file, highlighted, rendered as text (no XSS)
+    await page.keyboard.press('Meta+Shift+K');
+    await page.locator('#project-search-input').fill('需求');
+    await expect(status).toHaveText('1 个文件中共 2 处匹配');
+    await expect(page.locator('.ml-search-file')).toHaveCount(1);
+    await expect(page.locator('.ml-search-file')).toContainText('docs/notes.md');
+    await expect(page.locator('#project-search-results mark')).toHaveCount(2);
+    await expect(page.locator('#project-search-results img')).toHaveCount(0);
+    await expect(page.locator('.ml-search-hit').first()).toContainText('<img src=x');
+    expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+
+    // Case toggle & ignored directories
+    await page.locator('#project-search-input').fill('alpha');
+    await expect(status).toHaveText('2 个文件中共 2 处匹配');
+    await page.click('#btn-search-case');
+    await expect(status).toHaveText('没有找到匹配内容');
+    await page.click('#btn-search-case');
+    await expect(status).toHaveText('2 个文件中共 2 处匹配');
+    await page.locator('#project-search-input').fill('should be hidden');
+    await expect(status).toHaveText('没有找到匹配内容');
+
+    // Jump: JSON is located precisely by line/column; Markdown opens with the find bar pre-filled
+    await page.locator('#project-search-input').fill('qps');
+    await page.locator('.ml-search-hit').first().click();
+    await expect(page.locator('#doc-title')).toHaveText('data.json');
+    const selected = await page.evaluate(() => {
+      const ta = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+      return ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    });
+    expect(selected).toBe('qps');
+
+    await page.locator('#project-search-input').fill('需求');
+    await page.locator('.ml-search-hit').nth(1).click();
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await expect(page.locator('#ml-find-bar')).toBeVisible();
+    await expect(page.locator('#find-input')).toHaveValue('需求');
+
+    expect(errors).toEqual([]);
+  });
 });

@@ -55,6 +55,11 @@ export function detectCodeLanguage(nameOrPath: string | null | undefined): { lan
   return CODE_LANG_BY_EXT[ext] || { lang: 'plaintext', badge: ext ? ext.toUpperCase() : 'CODE' };
 }
 
+/** Every extension MarkLite can edit; passed to the native project search as its whitelist. */
+export function editableExtensions(): string[] {
+  return [...MD_EXTS, ...JSON_EXTS, ...Object.keys(CODE_LANG_BY_EXT), ...TEXT_EXTS, ...HTML_EXTS];
+}
+
 export function isEditableFileEntry(fileName: string): boolean {
   const ext = extractExtension(fileName);
   return (

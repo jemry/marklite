@@ -122,17 +122,17 @@ describe('ProjectSearch · groupSearchHits', () => {
 });
 
 describe('ProjectSearch · isRelevantFsChange', () => {
-  const root = '/w/p';
-  it('项目内普通目录的变化相关', () => {
-    expect(isRelevantFsChange(root, '/w/p/docs/')).toBe(true);
-    expect(isRelevantFsChange(root, '/w/p')).toBe(true);
+  it('项目根目录及普通子目录的变化相关', () => {
+    expect(isRelevantFsChange('')).toBe(true);
+    expect(isRelevantFsChange('docs/')).toBe(true);
+    expect(isRelevantFsChange('docs/api')).toBe(true);
   });
-  it('项目外、同前缀兄弟目录、忽略目录、隐藏目录无关', () => {
-    expect(isRelevantFsChange(root, '/w/other')).toBe(false);
-    expect(isRelevantFsChange(root, '/w/p2/x')).toBe(false);
-    expect(isRelevantFsChange(root, '/w/p/node_modules/pkg')).toBe(false);
-    expect(isRelevantFsChange(root, '/w/p/dist')).toBe(false);
-    expect(isRelevantFsChange(root, '/w/p/.git/objects')).toBe(false);
+  it('忽略目录、隐藏目录、越出根目录的路径无关', () => {
+    expect(isRelevantFsChange('node_modules/pkg')).toBe(false);
+    expect(isRelevantFsChange('dist')).toBe(false);
+    expect(isRelevantFsChange('.git/objects')).toBe(false);
+    expect(isRelevantFsChange('docs/.cache')).toBe(false);
+    expect(isRelevantFsChange('../other')).toBe(false);
   });
 });
 
