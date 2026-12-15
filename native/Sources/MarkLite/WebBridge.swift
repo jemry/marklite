@@ -442,9 +442,11 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 resolve(id: id, ok: false, data: "只能重命名当前项目内的文件或文件夹")
                 return
             }
-            let fromUrl = URL(fileURLWithPath: from).standardizedFileURL
-            let toUrl = URL(fileURLWithPath: to).standardizedFileURL
-            guard fromUrl.deletingLastPathComponent().path == toUrl.deletingLastPathComponent().path else {
+            // Compare canonical parents: standardizedFileURL strips /private only for paths that exist,
+            // so an existing `from` and a not-yet-existing `to` would otherwise disagree (/tmp vs /private/tmp)
+            let fromParent = (canonicalEntryPath(from) as NSString).deletingLastPathComponent
+            let toParent = (canonicalEntryPath(to) as NSString).deletingLastPathComponent
+            guard fromParent == toParent else {
                 resolve(id: id, ok: false, data: "只能在同一目录内重命名")
                 return
             }
@@ -459,6 +461,23 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 resolve(id: id, ok: false, data: "同名文件或文件夹已存在")
                 return
             }
+            // Metadata keys depend on path standardization, which differs once a path stops existing:
+            // capture every old key BEFORE moving, while the files are still there
+            var relFiles: [String] = [""]
+            if isDir.boolValue {
+                relFiles = []
+                if let walker = fm.enumerator(atPath: from) {
+                    while let rel = walker.nextObject() as? String {
+                        var childIsDir: ObjCBool = false
+                        if fm.fileExists(atPath: (from as NSString).appendingPathComponent(rel), isDirectory: &childIsDir),
+                           !childIsDir.boolValue {
+                            relFiles.append(rel)
+                        }
+                    }
+                }
+            }
+            let join = { (base: String, rel: String) in rel.isEmpty ? base : (base as NSString).appendingPathComponent(rel) }
+            let oldKeys = relFiles.map { metadataKeys(for: join(from, $0)) }
             do {
                 if caseOnly {
                     let tmp = from + ".marklite-rename-\(UUID().uuidString.prefix(8))"
@@ -472,18 +491,8 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 return
             }
             // Version history & sidecar annotations are keyed by path: carry them over to the new path(s)
-            if isDir.boolValue {
-                if let walker = fm.enumerator(atPath: to) {
-                    while let rel = walker.nextObject() as? String {
-                        var childIsDir: ObjCBool = false
-                        let newChild = (to as NSString).appendingPathComponent(rel)
-                        if fm.fileExists(atPath: newChild, isDirectory: &childIsDir), !childIsDir.boolValue {
-                            migratePathKeyedMetadata(from: (from as NSString).appendingPathComponent(rel), to: newChild)
-                        }
-                    }
-                }
-            } else {
-                migratePathKeyedMetadata(from: from, to: to)
+            for (i, rel) in relFiles.enumerated() {
+                migratePathKeyedMetadata(old: oldKeys[i], new: metadataKeys(for: join(to, rel)))
             }
             resolve(id: id, ok: true, data: ["ok": true, "path": to])
 
@@ -673,14 +682,18 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         return p.hasPrefix(prefix)
     }
 
-    private func migratePathKeyedMetadata(from: String, to: String) {
+    private func metadataKeys(for path: String) -> (history: String, sidecar: String) {
+        (resolveHistoryFileKey(path), safeSidecarKey(path: path))
+    }
+
+    private func migratePathKeyedMetadata(old: (history: String, sidecar: String), new: (history: String, sidecar: String)) {
         let fm = FileManager.default
         let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
         let pairs: [(URL, URL)] = [
-            (historyDir.appendingPathComponent("\(resolveHistoryFileKey(from)).json"),
-             historyDir.appendingPathComponent("\(resolveHistoryFileKey(to)).json")),
-            (annDir.appendingPathComponent("\(safeSidecarKey(path: from)).json"),
-             annDir.appendingPathComponent("\(safeSidecarKey(path: to)).json"))
+            (historyDir.appendingPathComponent("\(old.history).json"),
+             historyDir.appendingPathComponent("\(new.history).json")),
+            (annDir.appendingPathComponent("\(old.sidecar).json"),
+             annDir.appendingPathComponent("\(new.sidecar).json"))
         ]
         for (src, dst) in pairs where fm.fileExists(atPath: src.path) {
             if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
