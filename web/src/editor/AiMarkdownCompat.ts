@@ -1,3 +1,7 @@
+import { Extension } from '@tiptap/core';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import katex from 'katex';
 import mermaid from 'mermaid';
 
@@ -24,11 +28,10 @@ export function protectPseudoXmlTags(md: string): string {
     }
     if (inFence) return line;
 
-    // Split by inline code spans so we don't touch `<code>`
     const parts = line.split(/(`[^`]*`)/g);
     return parts
       .map((part, idx) => {
-        if (idx % 2 === 1) return part; // inside inline code
+        if (idx % 2 === 1) return part;
         return part.replace(/<(\/?)([A-Za-z][A-Za-z0-9_:-]*)(\s[^<>]*)?>/g, (full, slash, tagName, attrs) => {
           if (STANDARD_HTML_TAGS.has(tagName.toLowerCase())) return full;
           return `&lt;${slash}${tagName}${attrs || ''}&gt;`;
@@ -47,101 +50,160 @@ const ALERT_META: Record<string, { label: string; icon: string }> = {
   caution: { label: 'CAUTION', icon: '🛑' }
 };
 
-/**
- * Non-destructive visual enhancements on rendered ProseMirror DOM:
- * 1. GitHub Alerts / Obsidian Callouts (> [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION])
- * 2. Code block language badge + 1-click Copy button + diff +/- line highlighting
- * 3. Mermaid diagrams & KaTeX math blocks (```mermaid, ```math, $$...$$)
- */
-export async function enhanceEditorDOM(root: HTMLElement): Promise<void> {
-  // 1. GitHub Alerts / Callouts
-  root.querySelectorAll('blockquote').forEach((bq) => {
-    bq.classList.remove('ml-alert', 'ml-alert-note', 'ml-alert-tip', 'ml-alert-important', 'ml-alert-warning', 'ml-alert-caution');
-    bq.querySelector('.ml-alert-badge')?.remove();
-    const firstP = bq.querySelector('p');
-    if (!firstP) return;
-    const text = (firstP.textContent || '').trim();
-    const m = text.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i);
-    if (!m) return;
-    const kind = m[1].toLowerCase();
-    const meta = ALERT_META[kind];
-    if (!meta) return;
-    bq.classList.add('ml-alert', `ml-alert-${kind}`);
-    const badge = document.createElement('div');
-    badge.className = 'ml-alert-badge';
-    badge.contentEditable = 'false';
-    badge.textContent = `${meta.icon} ${meta.label}`;
-    bq.insertBefore(badge, bq.firstChild);
+let mmdSeq = 1;
+
+function buildCompatDecorations(doc: PMNode): DecorationSet {
+  const decos: Decoration[] = [];
+
+  doc.descendants((node, pos) => {
+    // 1. GitHub Alerts / Obsidian Callouts
+    if (node.type.name === 'blockquote') {
+      const firstText = (node.firstChild?.textContent || '').trim();
+      const m = firstText.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i);
+      if (m) {
+        const kind = m[1].toLowerCase();
+        const meta = ALERT_META[kind];
+        if (meta) {
+          decos.push(Decoration.node(pos, pos + node.nodeSize, { class: `ml-alert ml-alert-${kind}` }));
+          decos.push(
+            Decoration.widget(
+              pos + 1,
+              () => {
+                const badge = document.createElement('div');
+                badge.className = 'ml-alert-badge';
+                badge.contentEditable = 'false';
+                badge.textContent = `${meta.icon} ${meta.label}`;
+                return badge;
+              },
+              { side: -1, key: `alert_${pos}_${kind}` }
+            )
+          );
+        }
+      }
+      return;
+    }
+
+    // 2. Code blocks: Language badge + Copy button + Mermaid/KaTeX live preview
+    if (node.type.name === 'codeBlock') {
+      const lang = String(node.attrs.language || '').toLowerCase();
+      const codeText = node.textContent || '';
+
+      decos.push(
+        Decoration.widget(
+          pos + 1,
+          () => {
+            const bar = document.createElement('div');
+            bar.className = 'ml-code-toolbar';
+            bar.contentEditable = 'false';
+            const span = document.createElement('span');
+            span.className = 'ml-code-lang';
+            span.textContent = lang || 'text';
+            const btn = document.createElement('button');
+            btn.className = 'ml-code-copy';
+            btn.type = 'button';
+            btn.textContent = '复制';
+            btn.addEventListener('mousedown', (e) => e.preventDefault());
+            btn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              navigator.clipboard.writeText(codeText);
+              btn.textContent = '✓ 已复制';
+              window.setTimeout(() => { btn.textContent = '复制'; }, 1400);
+            });
+            bar.appendChild(span);
+            bar.appendChild(btn);
+            return bar;
+          },
+          { side: -1, key: `codebar_${pos}_${lang}_${codeText.length}` }
+        )
+      );
+
+      if (lang === 'mermaid' && codeText.trim()) {
+        const src = codeText.trim();
+        decos.push(
+          Decoration.widget(
+            pos + node.nodeSize,
+            () => {
+              const box = document.createElement('div');
+              box.className = 'ml-rendered-diagram';
+              box.contentEditable = 'false';
+              box.textContent = 'Mermaid 渲染中...';
+              mermaid
+                .render(`ml_mmd_${Date.now()}_${mmdSeq++}`, src)
+                .then(({ svg }) => { box.innerHTML = svg; })
+                .catch(() => { box.textContent = 'Mermaid 语法待完善'; });
+              return box;
+            },
+            { side: 1, key: `mmd_${pos}_${src.length}` }
+          )
+        );
+      } else if ((lang === 'math' || lang === 'latex') && codeText.trim()) {
+        const src = codeText.trim();
+        decos.push(
+          Decoration.widget(
+            pos + node.nodeSize,
+            () => {
+              const box = document.createElement('div');
+              box.className = 'ml-rendered-diagram';
+              box.contentEditable = 'false';
+              box.innerHTML = katex.renderToString(src, { displayMode: true, throwOnError: false });
+              return box;
+            },
+            { side: 1, key: `mathblk_${pos}_${src.length}` }
+          )
+        );
+      }
+      return;
+    }
+
+    // 3. Standalone $$...$$ math paragraph
+    if (node.type.name === 'paragraph') {
+      const txt = (node.textContent || '').trim();
+      if (txt.startsWith('$$') && txt.endsWith('$$') && txt.length > 4) {
+        const expr = txt.slice(2, -2).trim();
+        if (expr) {
+          decos.push(
+            Decoration.widget(
+              pos + node.nodeSize,
+              () => {
+                const box = document.createElement('div');
+                box.className = 'ml-rendered-diagram';
+                box.contentEditable = 'false';
+                box.innerHTML = katex.renderToString(expr, { displayMode: true, throwOnError: false });
+                return box;
+              },
+              { side: 1, key: `mathp_${pos}_${expr.length}` }
+            )
+          );
+        }
+      }
+    }
   });
 
-  // 2. Clean old rendered widgets before re-applying
-  root.querySelectorAll('.ml-rendered-diagram, .ml-code-toolbar').forEach((el) => el.remove());
-
-  // 3. Code blocks: language label + copy button + mermaid/math preview + diff lines
-  const codeBlocks = Array.from(root.querySelectorAll('pre > code'));
-  let seq = 0;
-  for (const code of codeBlocks) {
-    const pre = code.parentElement as HTMLElement;
-    const cls = code.className || '';
-    const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
-    const lang = langMatch ? langMatch[1].toLowerCase() : '';
-    const rawText = (code.textContent || '').trim();
-
-    // Floating language + copy toolbar
-    const bar = document.createElement('div');
-    bar.className = 'ml-code-toolbar';
-    bar.contentEditable = 'false';
-    bar.innerHTML = `<span class="ml-code-lang">${lang || 'text'}</span><button class="ml-code-copy" type="button">复制</button>`;
-    const copyBtn = bar.querySelector<HTMLButtonElement>('.ml-code-copy')!;
-    copyBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      navigator.clipboard.writeText(code.textContent || '');
-      copyBtn.textContent = '✓ 已复制';
-      window.setTimeout(() => { copyBtn.textContent = '复制'; }, 1400);
-    });
-    pre.appendChild(bar);
-
-    // Diff coloring class
-    pre.classList.toggle('ml-diff-pre', lang === 'diff');
-
-    // Mermaid live render
-    if (lang === 'mermaid' && rawText) {
-      try {
-        const { svg } = await mermaid.render(`ml_mmd_${Date.now()}_${seq++}`, rawText);
-        const box = document.createElement('div');
-        box.className = 'ml-rendered-diagram';
-        box.contentEditable = 'false';
-        box.innerHTML = svg;
-        pre.insertAdjacentElement('afterend', box);
-      } catch { /* partial mermaid syntax */ }
-    } else if ((lang === 'math' || lang === 'latex') && rawText) {
-      try {
-        const box = document.createElement('div');
-        box.className = 'ml-rendered-diagram';
-        box.contentEditable = 'false';
-        box.innerHTML = katex.renderToString(rawText, { displayMode: true, throwOnError: false });
-        pre.insertAdjacentElement('afterend', box);
-      } catch { /* ignore */ }
-    }
-  }
-
-  // 4. Standalone $$...$$ math paragraphs
-  root.querySelectorAll('p').forEach((p) => {
-    const txt = (p.textContent || '').trim();
-    if (txt.startsWith('$$') && txt.endsWith('$$') && txt.length > 4) {
-      const expr = txt.slice(2, -2).trim();
-      if (!expr) return;
-      try {
-        const box = document.createElement('div');
-        box.className = 'ml-rendered-diagram';
-        box.contentEditable = 'false';
-        box.innerHTML = katex.renderToString(expr, { displayMode: true, throwOnError: false });
-        p.insertAdjacentElement('afterend', box);
-      } catch { /* ignore */ }
-    }
-  });
+  return DecorationSet.create(doc, decos);
 }
+
+const compatKey = new PluginKey('aiMarkdownCompat');
+
+export const AiMarkdownCompatExtension = Extension.create({
+  name: 'aiMarkdownCompat',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: compatKey,
+        state: {
+          init: (_, state) => buildCompatDecorations(state.doc),
+          apply: (tr, old) => (tr.docChanged ? buildCompatDecorations(tr.doc) : old)
+        },
+        props: {
+          decorations(state) {
+            return compatKey.getState(state);
+          }
+        }
+      })
+    ];
+  }
+});
 
 export function formatShortDirPath(dir: string): string {
   const homeFixed = dir.replace(/^\/Users\/[^/]+/, '~');

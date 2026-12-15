@@ -43,7 +43,7 @@ import {
   serializeFrontmatter
 } from './editor/Frontmatter';
 import {
-  enhanceEditorDOM,
+  AiMarkdownCompatExtension,
   formatShortDirPath,
   protectPseudoXmlTags
 } from './editor/AiMarkdownCompat';
@@ -100,7 +100,6 @@ let activeStreamId: string | null = null;
 let lastAiOutput = '';
 let lastSelectionRange: { from: number; to: number } | null = null;
 let settingsTab: 'providers' | 'presets' | 'general' = 'providers';
-let diagramTimer: number | null = null;
 
 // ── DOM References ──
 const appEl = document.getElementById('app')!;
@@ -150,6 +149,7 @@ const editor = new Editor({
     Image.configure({ inline: false, allowBase64: true }),
     Placeholder.configure({ placeholder: '开始写作，或输入 / 唤起快捷块与 AI 指令...' }),
     AnnotationMark,
+    AiMarkdownCompatExtension,
     Markdown.configure({
       html: true,
       tightLists: true,
@@ -234,12 +234,8 @@ function updateFocusBlock() {
   if (node && node.parentElement === root) node.classList.add('is-focused-block');
 }
 
-// ── Mermaid, KaTeX, GitHub Alerts & Code Block Enhancements ──
 function scheduleDiagramRender() {
-  if (diagramTimer) window.clearTimeout(diagramTimer);
-  diagramTimer = window.setTimeout(() => {
-    enhanceEditorDOM(editor.view.dom).catch(() => {});
-  }, 260);
+  // Handled reactively by AiMarkdownCompatExtension ProseMirror Decorations
 }
 
 function updatePathBreadcrumb() {
