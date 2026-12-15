@@ -389,6 +389,23 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "loadProjects":
+            let projectsUrl = configDir.appendingPathComponent("projects.json")
+            if let data = try? Data(contentsOf: projectsUrl),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                resolve(id: id, ok: true, data: obj)
+            } else {
+                resolve(id: id, ok: true, data: [:])
+            }
+
+        case "saveProjects":
+            let projectsUrl = configDir.appendingPathComponent("projects.json")
+            if let registry = payload["registry"],
+               let data = try? JSONSerialization.data(withJSONObject: registry, options: [.prettyPrinted]) {
+                writeRestrictedFile(data: data, to: projectsUrl)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
         case "loadSidecarAnnotations":
             let rawPath = (payload["path"] as? String) ?? ""
             let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)

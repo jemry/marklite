@@ -1,5 +1,4 @@
 // Clean Promise-based Bridge between WKWebView (JS) and Native macOS Swift Shell
-import type { PersistedSession } from './tabs/TabManager';
 
 export interface FileEntry {
   name: string;
@@ -175,10 +174,18 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
   }
   if (action === 'loadSession') {
     const raw = localStorage.getItem('marklite_session');
-    return (raw ? (JSON.parse(raw) as PersistedSession) : {}) as T;
+    return (raw ? (JSON.parse(raw) as unknown) : {}) as T;
   }
   if (action === 'saveSession') {
     localStorage.setItem('marklite_session', JSON.stringify(payload.session));
+    return { ok: true } as T;
+  }
+  if (action === 'loadProjects') {
+    const raw = localStorage.getItem('marklite_projects');
+    return (raw ? JSON.parse(raw) : {}) as T;
+  }
+  if (action === 'saveProjects') {
+    localStorage.setItem('marklite_projects', JSON.stringify(payload.registry));
     return { ok: true } as T;
   }
   if (action === 'readFile') {
