@@ -1,4 +1,5 @@
 // Clean Promise-based Bridge between WKWebView (JS) and Native macOS Swift Shell
+import type { PersistedSession } from './tabs/TabManager';
 
 export interface FileEntry {
   name: string;
@@ -27,6 +28,7 @@ export interface AppConfig {
   theme: 'github' | 'night';
   annotationStorage: 'inline_comment' | 'sidecar';
   activeModelId: string;
+  wordWrap: boolean;
   providers: AiProvider[];
   presets: AiPreset[];
 }
@@ -35,6 +37,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   theme: 'github',
   annotationStorage: 'inline_comment',
   activeModelId: 'deepseek',
+  wordWrap: true,
   providers: [
     {
       id: 'deepseek',
@@ -65,7 +68,7 @@ export const DEFAULT_CONFIG: AppConfig = {
       modelId: '',
       scope: 'selection',
       outputMode: 'insert_below',
-      systemPrompt: '你是资深数据分析师。请基于用户选中的 Markdown 文本或表格，提炼 3 条量化核心结论与 1 条风险提示，输出紧凑规范的 Markdown 列表。'
+      systemPrompt: '你是资深数据分析师。请基于用户选中的文本、JSON 或表格，提炼 3 条量化核心结论与 1 条风险提示，输出紧凑规范的 Markdown 列表。'
     },
     {
       id: 'to-table',
@@ -73,7 +76,7 @@ export const DEFAULT_CONFIG: AppConfig = {
       modelId: '',
       scope: 'selection',
       outputMode: 'replace',
-      systemPrompt: '请将用户提供的文本整理为结构清晰、字段对齐的标准 Markdown 表格，不要多余解释。'
+      systemPrompt: '请将用户提供的文本或 JSON 整理为结构清晰、字段对齐的标准 Markdown 表格，不要多余解释。'
     },
     {
       id: 'polish',
@@ -81,7 +84,7 @@ export const DEFAULT_CONFIG: AppConfig = {
       modelId: '',
       scope: 'selection',
       outputMode: 'replace',
-      systemPrompt: '保持原意与专业术语，精简冗余表述，使语句更干练清晰，直接输出改写后的 Markdown。'
+      systemPrompt: '保持原意与专业术语，精简冗余表述，使语句更干练清晰，直接输出改写后的内容。'
     },
     {
       id: 'translate',
@@ -89,7 +92,7 @@ export const DEFAULT_CONFIG: AppConfig = {
       modelId: '',
       scope: 'selection',
       outputMode: 'insert_below',
-      systemPrompt: '若输入为中文则翻译为地道英文，若为英文则翻译为自然流畅的中文，保留 Markdown 格式。'
+      systemPrompt: '若输入为中文则翻译为地道英文，若为英文则翻译为自然流畅的中文，保留原有结构与格式。'
     }
   ]
 };
@@ -111,21 +114,23 @@ const pendingMap = new Map<string, Pending>();
 const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
 let reqSeq = 1;
 
-window.__mlResolve = (id: string, ok: boolean, data: unknown) => {
-  const p = pendingMap.get(id);
-  if (!p) return;
-  pendingMap.delete(id);
-  if (ok) p.resolve(data);
-  else p.reject(new Error(typeof data === 'string' ? data : JSON.stringify(data)));
-};
+if (typeof window !== 'undefined') {
+  window.__mlResolve = (id: string, ok: boolean, data: unknown) => {
+    const p = pendingMap.get(id);
+    if (!p) return;
+    pendingMap.delete(id);
+    if (ok) p.resolve(data);
+    else p.reject(new Error(typeof data === 'string' ? data : JSON.stringify(data)));
+  };
 
-window.__mlEvent = (event: string, payload: unknown) => {
-  const set = eventListeners.get(event);
-  if (set) set.forEach(fn => fn(payload));
-};
+  window.__mlEvent = (event: string, payload: unknown) => {
+    const set = eventListeners.get(event);
+    if (set) set.forEach(fn => fn(payload));
+  };
+}
 
 export function isNative(): boolean {
-  return Boolean(window.webkit?.messageHandlers?.marklite);
+  return typeof window !== 'undefined' && Boolean(window.webkit?.messageHandlers?.marklite);
 }
 
 export function onNativeEvent(event: string, fn: (payload: unknown) => void): () => void {
@@ -145,7 +150,20 @@ export function invokeNative<T = unknown>(action: string, payload: Record<string
   });
 }
 
-// Browser dev fallback so web/ can also be tested in Chrome via Vite
+// Virtual file store in browser dev / automated E2E mode
+function readBrowserVfs(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function writeBrowserVfs(vfs: Record<string, string>): void {
+  localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+}
+
+// Browser dev fallback so web/ can be run & E2E-tested cleanly in Chromium/WebKit via Vite
 async function browserFallback<T>(action: string, payload: Record<string, unknown>): Promise<T> {
   if (action === 'loadConfig') {
     const raw = localStorage.getItem('marklite_config');
@@ -155,18 +173,153 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
     localStorage.setItem('marklite_config', JSON.stringify(payload.config));
     return { ok: true } as T;
   }
-  if (action === 'listDir') return [] as T;
-  if (action === 'writeFile') return { ok: true } as T;
-  if (action === 'startDrag') return { ok: true } as T;
+  if (action === 'loadSession') {
+    const raw = localStorage.getItem('marklite_session');
+    return (raw ? (JSON.parse(raw) as PersistedSession) : {}) as T;
+  }
+  if (action === 'saveSession') {
+    localStorage.setItem('marklite_session', JSON.stringify(payload.session));
+    return { ok: true } as T;
+  }
+  if (action === 'readFile') {
+    const p = String(payload.path || '');
+    const vfs = readBrowserVfs();
+    if (!(p in vfs)) {
+      throw new Error(`File not found: ${p}`);
+    }
+    const parts = p.split('/');
+    const name = parts.pop() || 'untitled.md';
+    const dir = parts.join('/') || '/workspace';
+    return { content: vfs[p], name, dir } as T;
+  }
+  if (action === 'writeFile') {
+    const p = String(payload.path || '');
+    const content = String(payload.content ?? '');
+    if (p) {
+      const vfs = readBrowserVfs();
+      vfs[p] = content;
+      writeBrowserVfs(vfs);
+    }
+    return { ok: true } as T;
+  }
+  if (action === 'listDir') {
+    const dir = String(payload.path || '').replace(/\/+$/, '');
+    const vfs = readBrowserVfs();
+    const entries: FileEntry[] = [];
+    const seenDirs = new Set<string>();
+    for (const fullPath of Object.keys(vfs)) {
+      if (!dir || !fullPath.startsWith(dir + '/')) continue;
+      const rest = fullPath.slice(dir.length + 1);
+      if (!rest) continue;
+      const segs = rest.split('/');
+      if (segs.length === 1) {
+        entries.push({ name: segs[0], path: fullPath, isDir: false });
+      } else if (!seenDirs.has(segs[0])) {
+        seenDirs.add(segs[0]);
+        entries.push({ name: segs[0], path: `${dir}/${segs[0]}`, isDir: true });
+      }
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    return entries as T;
+  }
+  if (action === 'loadSidecarAnnotations') {
+    const key = `marklite_sidecar_${String(payload.path || '')}`;
+    const raw = localStorage.getItem(key);
+    return (raw ? JSON.parse(raw) : { items: [] }) as T;
+  }
+  if (action === 'saveSidecarAnnotations') {
+    const key = `marklite_sidecar_${String(payload.path || '')}`;
+    localStorage.setItem(key, JSON.stringify({ version: 1, items: payload.items || [] }));
+    return { ok: true } as T;
+  }
+  if (action === 'loadVersionHistory') {
+    const key = `marklite_history_${String(payload.key || '')}`;
+    const raw = localStorage.getItem(key);
+    return (raw ? JSON.parse(raw) : { snapshots: [] }) as T;
+  }
+  if (action === 'saveVersionHistory') {
+    const key = `marklite_history_${String(payload.key || '')}`;
+    localStorage.setItem(key, JSON.stringify({ version: 1, snapshots: payload.snapshots || [] }));
+    return { ok: true } as T;
+  }
+  if (action === 'migrateVersionHistory') {
+    const fromKey = `marklite_history_${String(payload.fromKey || '')}`;
+    const toKey = `marklite_history_${String(payload.toKey || '')}`;
+    const raw = localStorage.getItem(fromKey);
+    if (raw) {
+      localStorage.setItem(toKey, raw);
+      localStorage.removeItem(fromKey);
+    }
+    return { ok: true } as T;
+  }
+  if (action === 'saveImage') {
+    const dir = String(payload.dir || '').trim();
+    const ext = String(payload.ext || 'png').toLowerCase();
+    const isDraft = !dir;
+    const filename = `img-${Date.now()}.${ext}`;
+    const relPath = isDraft ? `./.draft-assets/${filename}` : `./assets/${filename}`;
+    return { relPath, absPath: dir ? `${dir}/assets/${filename}` : relPath, filename, isDraft } as T;
+  }
+  if (action === 'importExternalImage') {
+    const src = String(payload.sourcePath || 'image.png');
+    const dir = String(payload.dir || '').trim();
+    const isDraft = !dir;
+    const base = src.split('/').pop() || 'img.png';
+    const relPath = isDraft ? `./.draft-assets/${base}` : `./assets/${base}`;
+    return { relPath, absPath: dir ? `${dir}/assets/${base}` : relPath, filename: base, isDraft } as T;
+  }
+  if (action === 'readClipboardImage') {
+    return { found: false } as T;
+  }
+  if (action === 'migrateDraftImages') {
+    const names = Array.isArray(payload.filenames) ? payload.filenames : [];
+    return { migrated: names } as T;
+  }
+  if (action === 'openExternal') {
+    const raw = String(payload.url || '');
+    if (!/^https?:\/\//i.test(raw)) {
+      throw new Error('Blocked non-HTTP(S) external URL');
+    }
+    return { ok: true } as T;
+  }
+  if (action === 'toggleWindowZoom') {
+    const winAny = window as unknown as { __mlZoomToggles?: number };
+    winAny.__mlZoomToggles = (winAny.__mlZoomToggles || 0) + 1;
+    return { ok: true } as T;
+  }
+  if (action === 'startDrag' || action === 'confirmCloseWindow') return { ok: true } as T;
   if (action === 'aiStream') {
     const streamId = String(payload.streamId || '');
     const provider = payload.provider as AiProvider;
     const messages = payload.messages as Array<{ role: string; content: string }>;
+
+    // Deterministic mock stream mode for automated UI tests
+    if (provider?.apiKey === 'mock-test-key') {
+      const userMsg = messages[messages.length - 1]?.content || '';
+      const sysMsg = messages[0]?.content || '';
+      const reply = sysMsg.includes('解释')
+        ? `【AI 解释】「${userMsg.slice(0, 24)}」表示核心指标具备显著改善（趋势 A --> B）。`
+        : `### 核心总结结论\n\n| 维度 | 结论 |\n| --- | --- |\n| 吞吐表现 | 提升 **85%** |\n| 风险评估 | 无阻塞项 |\n\n- 核心数据已校验通过`;
+      const chunks = [reply.slice(0, 18), reply.slice(18, 45), reply.slice(45)];
+      chunks.forEach((delta, i) => {
+        setTimeout(() => {
+          if (delta) window.__mlEvent?.('aiChunk', { streamId, delta });
+          if (i === chunks.length - 1) {
+            window.__mlEvent?.('aiDone', { streamId });
+          }
+        }, 25 * (i + 1));
+      });
+      return { ok: true } as T;
+    }
+
     if (!provider?.apiKey) {
       setTimeout(() => {
-        window.__mlEvent?.('aiChunk', { streamId, delta: '（当前未填写 API Key，请在右上角「⚙ 设置 → 模型池」配置 DeepSeek / OpenAI / 本地 Ollama 后即可真实流式输出。）' });
+        window.__mlEvent?.('aiChunk', {
+          streamId,
+          delta: '（当前未填写 API Key，请在右上角「⚙ 设置 → 模型池」配置 DeepSeek / OpenAI / 本地 Ollama 后即可真实流式输出。）'
+        });
         window.__mlEvent?.('aiDone', { streamId });
-      }, 150);
+      }, 100);
       return { ok: true } as T;
     }
     try {

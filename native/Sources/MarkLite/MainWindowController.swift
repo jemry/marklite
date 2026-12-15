@@ -4,9 +4,12 @@ import WebKit
 
 final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
     private let webRoot: URL
+    private static let allowedLocalAssetExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"
+    ]
 
     init(webRoot: URL) {
-        self.webRoot = webRoot
+        self.webRoot = webRoot.standardizedFileURL
         super.init()
     }
 
@@ -16,16 +19,41 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        // Serve local images/assets cleanly: marklite://local-file?path=<encoded-abs-path>
+        // Serve local images/assets cleanly with media extension whitelist
         let fileUrl: URL
         if url.host == "local-file",
            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let rawPath = comps.queryItems?.first(where: { $0.name == "path" })?.value {
-            fileUrl = URL(fileURLWithPath: rawPath)
+            let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let ext = candidate.pathExtension.lowercased()
+            guard Self.allowedLocalAssetExtensions.contains(ext) else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            fileUrl = candidate
+        } else if url.host == "draft-asset" {
+            let draftRoot = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".marklite/draft-assets", isDirectory: true)
+                .standardizedFileURL
+            let relName = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let candidate = draftRoot.appendingPathComponent(relName).standardizedFileURL
+            let ext = candidate.pathExtension.lowercased()
+            let rootPrefix = draftRoot.path.hasSuffix("/") ? draftRoot.path : draftRoot.path + "/"
+            guard candidate.path.hasPrefix(rootPrefix), Self.allowedLocalAssetExtensions.contains(ext) else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            fileUrl = candidate
         } else {
             var relPath = url.path
             if relPath.isEmpty || relPath == "/" { relPath = "/index.html" }
-            fileUrl = webRoot.appendingPathComponent(String(relPath.dropFirst()))
+            let candidate = webRoot.appendingPathComponent(String(relPath.dropFirst())).standardizedFileURL
+            let rootPrefix = webRoot.path.hasSuffix("/") ? webRoot.path : webRoot.path + "/"
+            guard candidate.path == webRoot.path || candidate.path.hasPrefix(rootPrefix) else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            fileUrl = candidate
         }
 
         guard let data = try? Data(contentsOf: fileUrl) else {
@@ -33,7 +61,12 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let mime = mimeType(for: fileUrl.pathExtension.lowercased())
-        let response = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil)
+        let response = URLResponse(
+            url: url,
+            mimeType: mime,
+            expectedContentLength: data.count,
+            textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil
+        )
         urlSchemeTask.didReceive(response)
         urlSchemeTask.didReceive(data)
         urlSchemeTask.didFinish()
@@ -51,6 +84,9 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
         case "jpg", "jpeg": return "image/jpeg"
         case "gif": return "image/gif"
         case "webp": return "image/webp"
+        case "bmp": return "image/bmp"
+        case "ico": return "image/x-icon"
+        case "avif": return "image/avif"
         case "woff2": return "font/woff2"
         case "woff": return "font/woff"
         case "ttf": return "font/ttf"
@@ -62,52 +98,149 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
 
 @MainActor
 final class MarkLiteWebView: WKWebView {
-    var onDropFile: ((String) -> Void)?
+    static let supportedDocExtensions: Set<String> = [
+        "md", "markdown", "mdx", "mdown", "mkd",
+        "txt", "json", "jsonc", "log", "csv", "tsv", "ini", "conf",
+        "html", "htm",
+        "js", "mjs", "cjs", "ts", "jsx", "tsx",
+        "yaml", "yml", "toml", "xml", "css", "scss",
+        "sh", "bash", "zsh", "py", "sql", "java", "swift", "go", "rs"
+    ]
+
+    static let supportedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"
+    ]
+
+    private static let legacyFilenamesType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+
+    var onDropPaths: (([String]) -> Void)?
+    var onDragHoverChanged: ((Bool) -> Void)?
+    private(set) var lastMouseDownEvent: NSEvent?
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
-        registerForDraggedTypes([.fileURL])
+        var types = Set(registeredDraggedTypes)
+        types.insert(.fileURL)
+        types.insert(Self.legacyFilenamesType)
+        types.insert(.URL)
+        types.insert(.string)
+        registerForDraggedTypes(Array(types))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
 
+    override func mouseDown(with event: NSEvent) {
+        lastMouseDownEvent = event
+        super.mouseDown(with: event)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if extractDroppedFileURL(sender) != nil {
+        if !extractDroppedPaths(sender).isEmpty {
+            onDragHoverChanged?(true)
             return .copy
         }
         return super.draggingEntered(sender)
     }
 
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if !extractDroppedPaths(sender).isEmpty {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragHoverChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if !extractDroppedPaths(sender).isEmpty {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if let url = extractDroppedFileURL(sender) {
-            onDropFile?(url.path)
+        onDragHoverChanged?(false)
+        let paths = extractDroppedPaths(sender)
+        if !paths.isEmpty {
+            onDropPaths?(paths)
             return true
         }
         return super.performDragOperation(sender)
     }
 
-    private func extractDroppedFileURL(_ sender: NSDraggingInfo) -> URL? {
-        guard let urls = sender.draggingPasteboard.readObjects(
+    private func extractDroppedPaths(_ sender: NSDraggingInfo) -> [String] {
+        let pb = sender.draggingPasteboard
+        var candidates: [URL] = []
+
+        // 1. Modern fileURL objects (resolving macOS file reference URLs like file:///.file/id=...)
+        if let nsUrls = pb.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], let first = urls.first else { return nil }
-        let ext = first.pathExtension.lowercased()
-        let allowed = ["md", "markdown", "mdx", "mdown", "mkd", "txt"]
-        return allowed.contains(ext) ? first : nil
+        ) as? [URL] {
+            for u in nsUrls {
+                let resolved = (u as NSURL).filePathURL ?? u
+                candidates.append(resolved)
+            }
+        }
+
+        // 2. Legacy NSFilenamesPboardType (used by Finder & many Electron/IDE file trees)
+        if candidates.isEmpty,
+           let list = pb.propertyList(forType: Self.legacyFilenamesType) as? [String] {
+            for p in list {
+                candidates.append(URL(fileURLWithPath: p))
+            }
+        }
+
+        // 3. Text URI list / plain file paths dragged from terminal or IDE sidebars
+        if candidates.isEmpty, let rawStr = pb.string(forType: .string) {
+            let lines = rawStr
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            for line in lines {
+                if line.hasPrefix("file://"), let u = URL(string: line) {
+                    candidates.append((u as NSURL).filePathURL ?? u)
+                } else if line.hasPrefix("/") && FileManager.default.fileExists(atPath: line) {
+                    candidates.append(URL(fileURLWithPath: line))
+                }
+            }
+        }
+
+        var result: [String] = []
+        let fm = FileManager.default
+        for url in candidates {
+            let path = url.standardizedFileURL.path
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if !result.contains(path) { result.append(path) }
+            } else {
+                let ext = url.pathExtension.lowercased()
+                if (Self.supportedDocExtensions.contains(ext) || Self.supportedImageExtensions.contains(ext)),
+                   !result.contains(path) {
+                    result.append(path)
+                }
+            }
+        }
+        return result
     }
 }
 
 @MainActor
-final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUIDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let webView: MarkLiteWebView
     let bridge = WebBridge()
-    private var pendingFilePath: String?
+    private var pendingFilePaths: [String] = []
     private var isWebReady = false
+    private var allowImmediateClose = false
 
     init() {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1220, height: 800),
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -116,7 +249,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = false
-        win.minSize = NSSize(width: 720, height: 480)
+        win.minSize = NSSize(width: 740, height: 500)
         win.center()
 
         // Native macOS frosted glass vibrancy backdrop
@@ -142,10 +275,14 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         self.webView = wv
         super.init(window: win)
 
+        win.delegate = self
         wv.navigationDelegate = self
         wv.uiDelegate = self
-        wv.onDropFile = { [weak self] path in
-            self?.openFile(path: path)
+        wv.onDropPaths = { [weak self] paths in
+            self?.openFiles(paths: paths)
+        }
+        wv.onDragHoverChanged = { [weak self] hovering in
+            self?.bridge.emitEvent("dragHover", payload: ["active": hovering])
         }
 
         bridge.webView = wv
@@ -153,15 +290,30 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         bridge.onReady = { [weak self] in
             guard let self else { return }
             self.isWebReady = true
-            if let path = self.pendingFilePath {
-                self.pendingFilePath = nil
-                self.bridge.emitEvent("openFile", payload: ["path": path])
+            if !self.pendingFilePaths.isEmpty {
+                let queued = self.pendingFilePaths
+                self.pendingFilePaths.removeAll()
+                self.openFiles(paths: queued)
             }
+        }
+        bridge.onConfirmWindowClose = { [weak self] in
+            guard let self else { return }
+            self.allowImmediateClose = true
+            self.window?.close()
         }
 
         if let startUrl = URL(string: "marklite://app/index.html") {
             wv.load(URLRequest(url: startUrl))
         }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if allowImmediateClose || !isWebReady {
+            allowImmediateClose = false
+            return true
+        }
+        bridge.emitEvent("requestWindowClose", payload: [:])
+        return false
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -174,7 +326,10 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
             return
         }
         if url.isFileURL {
-            openFile(path: url.path)
+            let ext = url.pathExtension.lowercased()
+            if MarkLiteWebView.supportedDocExtensions.contains(ext) {
+                openFile(path: url.path)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -186,7 +341,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         decisionHandler(.cancel)
     }
 
-    // Native macOS dialogs for JS prompt() / confirm() / alert() so comment & tag inputs work natively
+    // Native macOS dialogs for JS prompt() / confirm() / alert()
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         let alert = NSAlert()
         alert.messageText = prompt
@@ -220,10 +375,37 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
     required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
 
     func openFile(path: String) {
-        if isWebReady {
-            bridge.emitEvent("openFile", payload: ["path": path])
-        } else {
-            pendingFilePath = path
+        openFiles(paths: [path])
+    }
+
+    func openFiles(paths: [String]) {
+        let fm = FileManager.default
+        for path in paths {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if isWebReady {
+                    bridge.emitEvent("openFolder", payload: ["path": path])
+                } else if !pendingFilePaths.contains(path) {
+                    pendingFilePaths.append(path)
+                }
+                continue
+            }
+            let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+            if MarkLiteWebView.supportedImageExtensions.contains(ext) {
+                if isWebReady {
+                    bridge.emitEvent("dropImage", payload: ["path": path])
+                } else if !pendingFilePaths.contains(path) {
+                    pendingFilePaths.append(path)
+                }
+                continue
+            }
+            guard ext.isEmpty || MarkLiteWebView.supportedDocExtensions.contains(ext) else { continue }
+            if isWebReady {
+                bridge.emitEvent("openFile", payload: ["path": path])
+            } else if !pendingFilePaths.contains(path) {
+                pendingFilePaths.append(path)
+            }
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -238,7 +420,6 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
            FileManager.default.fileExists(atPath: res.appendingPathComponent("index.html").path) {
             return res
         }
-        // Dev fallback
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("web/dist", isDirectory: true)
     }

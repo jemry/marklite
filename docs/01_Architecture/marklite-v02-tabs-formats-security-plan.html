@@ -1,0 +1,2251 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="soft-mist">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="wb-category" content="产出 / 设计方案">
+<meta name="wb-tags" content="架构设计,个人提效,漏洞安全,AI相关">
+<!-- html-artifact-publish 自包含功能 HTML 模板 v3（Editorial 暖纸张杂志风 · yxw）
+     特性：暖纸/暗岩/纯黑三档护眼主题 / 顶部阅读进度条与续读浮条 / 左侧无框「章节目录 + 本文标记」双页签
+          / 深色速览结论卡 + 完整语义组件库 / 正文零挤压行内标记 + Hover 悬浮框 / 划词&空白处右键双向保存 -->
+<title>MarkLite v0.2 架构升级方案：多开标签页、TXT/JSON 零污染编辑与安全加固</title>
+<style>
+  :root,
+  :root[data-theme="soft-mist"] {
+    color-scheme: light;
+    /* Editorial 暖纸张底色与文字 */
+    --bg: #F5F5F3; --surface: #FFFFFF; --surface-2: #FAFAF8; --surface-hover: #F0F0EC;
+    --ink: #16161A; --ink-2: #55555E; --ink-3: #8B8B94;
+    --line: #E6E6E1; --line-2: #D4D4CD;
+    /* 五组低饱和语义色：主色 / 浅底 / 描边 / 深字 */
+    --blue: #1B5FA8;   --blue-bg: #E9F1FB;   --blue-line: #BAD6F3;  --blue-ink: #0C447C;
+    --amber: #9C6110;  --amber-bg: #FBF0DC;  --amber-line: #EFD5A4; --amber-ink: #6B4106;
+    --violet: #5346B0; --violet-bg: #EEEDFD; --violet-line: #CDC9F1;--violet-ink: #3A3187;
+    --teal: #0B6B54;   --teal-bg: #E2F5EF;   --teal-line: #ABDFD1;  --teal-ink: #074B3B;
+    --red: #A32D2D;    --red-bg: #FBEAEA;    --red-line: #F0C4C4;   --red-ink: #7A2020;
+    /* 结论卡与通用别名（清透浅色纸面，不再用纯黑大块） */
+    --quick-bg: #FFFFFF; --quick-ink: #16161A; --quick-mute: #55555E; --quick-line: #E6E6E1;
+    --card: var(--surface); --card2: var(--surface-2); --accent: var(--blue); --accent-ink: var(--blue-ink);
+    --wash: var(--blue-bg); --ok: var(--teal); --ok-wash: var(--teal-bg);
+    --warn: var(--amber); --warn-wash: var(--amber-bg); --red-wash: var(--red-bg);
+    --radius: 12px; --radius-sm: 8px;
+    --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    --serif: "Songti SC", "Noto Serif SC", Georgia, serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  :root[data-theme="twilight-dim"] {
+    color-scheme: dark;
+    --bg: #1B1C20; --surface: #24262B; --surface-2: #1F2126; --surface-hover: #2C2F36;
+    --ink: #ECECE8; --ink-2: #B8B8B2; --ink-3: #83837D;
+    --line: #32343B; --line-2: #444751;
+    --blue: #5EA2FF;   --blue-bg: rgba(94,162,255,.14);   --blue-line: rgba(94,162,255,.34);  --blue-ink: #9AC5FF;
+    --amber: #E5A54B;  --amber-bg: rgba(229,165,75,.14);  --amber-line: rgba(229,165,75,.34); --amber-ink: #F5C982;
+    --violet: #9B90F5; --violet-bg: rgba(155,144,245,.15);--violet-line: rgba(155,144,245,.34);--violet-ink: #C2BBFA;
+    --teal: #34C49B;   --teal-bg: rgba(52,196,155,.14);   --teal-line: rgba(52,196,155,.32);  --teal-ink: #7EE4C6;
+    --red: #F06D6D;    --red-bg: rgba(240,109,109,.15);   --red-line: rgba(240,109,109,.34);  --red-ink: #FFA1A1;
+    --quick-bg: #24262B; --quick-ink: #ECECE8; --quick-mute: #B8B8B2; --quick-line: #32343B;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111113; --surface: #1A1A1D; --surface-2: #151518; --surface-hover: #222226;
+    --ink: rgba(255,255,255,.90); --ink-2: rgba(255,255,255,.68); --ink-3: rgba(255,255,255,.45);
+    --line: rgba(255,255,255,.10); --line-2: rgba(255,255,255,.18);
+    --blue: #4C9AFF;   --blue-bg: rgba(76,154,255,.15);   --blue-line: rgba(76,154,255,.34);  --blue-ink: #8EC0FF;
+    --amber: #F5B041;  --amber-bg: rgba(245,176,65,.14);  --amber-line: rgba(245,176,65,.32); --amber-ink: #FAD089;
+    --violet: #A194FF; --violet-bg: rgba(161,148,255,.15);--violet-line: rgba(161,148,255,.32);--violet-ink: #CAC2FF;
+    --teal: #2AD09E;   --teal-bg: rgba(42,208,158,.14);   --teal-line: rgba(42,208,158,.30);  --teal-ink: #7CE8C6;
+    --red: #FF6B74;    --red-bg: rgba(255,107,116,.15);   --red-line: rgba(255,107,116,.34);  --red-ink: #FFA6AC;
+    --quick-bg: #1A1A1D; --quick-ink: rgba(255,255,255,.92); --quick-mute: rgba(255,255,255,.68); --quick-line: rgba(255,255,255,.12);
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 22px; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); font-size: clamp(14.5px, 0.2vw + 13px, 16px); line-height: 1.78;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  img { max-width: 100%; height: auto; border-radius: var(--radius-sm); }
+  code {
+    font: .86em/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--line);
+    color: var(--blue-ink); padding: .08em .4em; border-radius: 5px; word-break: break-word;
+  }
+  pre {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 18px; overflow: auto; margin: 14px 0; font-size: 13px; line-height: 1.65;
+  }
+  pre code { background: none; border: 0; padding: 0; color: var(--ink); word-break: normal; }
+
+  /* ── 顶部阅读进度条 ── */
+  .wb-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 9000; pointer-events: none; }
+  .wb-progress i { display: block; height: 100%; width: 0; background: var(--blue); transition: width .08s linear; }
+
+  /* ── 版心与双栏布局（流式宽屏：左右仅留约 4% 窄边，大屏彻底舒展） ── */
+  .wrap { width: min(92vw, 2200px); margin: 0 auto; padding: 0; }
+  .layout { display: grid; grid-template-columns: clamp(210px, 13vw, 260px) minmax(0, 1fr); gap: clamp(16px, 1.4vw, 24px); align-items: start; padding-bottom: 64px; }
+
+  /* ── 首屏 Hero（杂志风：紧凑顶栏 + 大标题 + 导语 + 标签胶囊 + 清透浅色速览卡） ── */
+  .hero { padding: 24px 0 20px; }
+  .hd-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; letter-spacing: .05em; color: var(--ink-3); font-weight: 600;
+  }
+  .eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); flex: none; }
+  .sh-top-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sh-theme-seg {
+    display: inline-flex; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 999px; padding: 2px; gap: 2px;
+  }
+  .sh-th-btn {
+    border: 0; background: transparent; color: var(--ink-3);
+    font: 600 11.5px/1.2 var(--sans); padding: 4px 10px; border-radius: 999px; cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .sh-th-btn:hover { color: var(--ink); }
+  .sh-th-btn.on { background: var(--ink); color: var(--surface); }
+  .sh-save-stat { font: 500 11px var(--mono); color: var(--ink-3); }
+  .sh-save-btn {
+    border: 1px solid var(--line-2); background: var(--surface); color: var(--ink);
+    font: 600 11.5px/1.2 var(--sans); padding: 5px 12px; border-radius: 999px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; transition: border-color .15s, color .15s;
+  }
+  .sh-save-btn:hover { border-color: var(--blue); color: var(--blue); }
+
+  h1 {
+    font-size: clamp(25px, 3vw, 36px); line-height: 1.24; margin: 0 0 10px;
+    font-weight: 700; letter-spacing: -.02em; color: var(--ink);
+  }
+  h1 em { font-style: normal; color: var(--blue); }
+  .lede { font-size: 15px; color: var(--ink-2); max-width: 860px; margin: 0 0 14px; line-height: 1.75; }
+
+  .meta { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .chip {
+    display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 999px;
+    font-size: 12px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2);
+  }
+  .chip.solid { background: var(--ink); border-color: var(--ink); color: var(--surface); font-weight: 600; }
+  .doc-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+  .doc-tags:empty { display: none; }
+  .doc-tag {
+    display: inline-flex; align-items: center; font: 600 11.5px/1.3 var(--sans);
+    padding: 2px 9px; border-radius: 999px;
+    background: var(--blue-bg); color: var(--blue-ink); border: 1px solid var(--blue-line);
+  }
+
+  /* 清透浅色 3 分钟速览结论卡（单列紧凑、一句话占一行，绝不发黑压抑） */
+  .quick, .concl {
+    background: var(--quick-bg); color: var(--quick-ink);
+    border: 1px solid var(--quick-line); border-left: 4px solid var(--blue);
+    border-radius: var(--radius); padding: 16px 22px; margin: 16px 0 0;
+  }
+  .quick .q-badge, .concl .tag {
+    display: inline-flex; align-items: center; font: 600 11px/1.2 var(--mono); letter-spacing: .04em;
+    color: var(--blue-ink); background: var(--blue-bg); border: 1px solid var(--blue-line);
+    padding: 2px 9px; border-radius: 999px; margin-bottom: 8px;
+  }
+  .quick h2, .concl b.lead {
+    display: block; font-size: 15.5px; margin: 0 0 6px; color: var(--quick-ink); font-weight: 650; line-height: 1.5;
+  }
+  .quick > p { margin: 0 0 10px; font-size: 13px; color: var(--quick-mute); line-height: 1.6; }
+  .quick ol, .concl ul {
+    margin: 8px 0 0; padding: 0; list-style: none;
+    display: flex; flex-direction: column; gap: 6px; counter-reset: q;
+  }
+  .quick li, .concl li {
+    counter-increment: q; font-size: 13.5px; color: var(--ink-2); line-height: 1.62;
+    padding-left: 22px; position: relative;
+  }
+  .quick li b, .concl li b { color: var(--ink); font-weight: 600; }
+  .quick li:before, .concl li:before {
+    content: counter(q); position: absolute; left: 0; top: 2px;
+    font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--blue);
+  }
+  .quick a, .concl a { color: var(--blue); border-bottom: 1px solid var(--blue-line); }
+  .quick a:hover, .concl a:hover { text-decoration: none; border-bottom-color: var(--blue); }
+
+  /* ── 左侧粘性导航台（轻纸面双页签） ── */
+  .sh-rail {
+    position: sticky; top: 18px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 12px;
+    max-height: calc(100vh - 36px); overflow-y: auto;
+  }
+  .sh-rail::-webkit-scrollbar { width: 4px; }
+  .sh-rail::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 3px; }
+  #sh-panel-toc { border-left: 1px solid var(--line); margin-left: 2px; }
+  .sh-toc-link {
+    display: block; padding: 5px 6px 5px 12px; margin-left: -1px;
+    border-left: 2px solid transparent; color: var(--ink-3);
+    font-size: 12.8px; line-height: 1.48; text-decoration: none;
+    transition: color .15s, border-color .15s, background .15s; border-radius: 0 6px 6px 0;
+  }
+  .sh-toc-link:hover { color: var(--ink); background: var(--surface-2); text-decoration: none; }
+  .sh-toc-link.on { color: var(--blue); border-left-color: var(--blue); background: var(--blue-bg); font-weight: 600; }
+  .sh-toc-link.lv2 { padding-left: 22px; font-size: 12px; }
+
+  /* ── 右侧正文主栏：每个 section 为独立纯白精装章节卡，暖灰画布自然分界 ── */
+  main.sh-article { min-width: 0; padding: 0; position: relative; }
+  main.sh-article > section {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 24px 28px 26px 34px; margin-bottom: 18px; position: relative;
+  }
+  main.sh-article > section:last-of-type { margin-bottom: 0; }
+  .sec-head { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  .sec-num {
+    font-family: var(--mono); font-size: 11px; letter-spacing: .08em;
+    color: var(--blue); font-weight: 600; display: inline-block; margin-bottom: 6px; text-transform: uppercase;
+    background: var(--blue-bg); border: 1px solid var(--blue-line); padding: 1px 8px; border-radius: 999px;
+  }
+  main.sh-article h2 {
+    font-size: clamp(19px, 2vw, 23px); line-height: 1.32; margin: 0 0 6px;
+    font-weight: 700; letter-spacing: -.012em; color: var(--ink);
+  }
+  main.sh-article > h2 { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--line); }
+  main.sh-article > h2:first-child { margin-top: 4px; padding-top: 0; border-top: 0; }
+  main.sh-article h3 {
+    font-size: 15.2px; margin: 22px 0 10px; padding-left: 10px;
+    border-left: 3px solid var(--blue-line); font-weight: 650; color: var(--ink);
+  }
+  main.sh-article h4 { font-size: 14px; margin: 0 0 8px; font-weight: 650; color: var(--ink); }
+  main.sh-article p { margin: 0 0 14px; color: var(--ink-2); }
+  main.sh-article p b, main.sh-article li b { color: var(--ink); font-weight: 600; }
+  main.sh-article ul, main.sh-article ol { margin: 0 0 14px; padding-left: 20px; color: var(--ink-2); }
+  main.sh-article li { margin: 5px 0; }
+  .sec-sub { color: var(--ink-2); margin: 0; font-size: 14.5px; max-width: 800px; }
+  .src {
+    display: inline-block; font-family: var(--mono); font-size: 11px; color: var(--ink-3);
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px;
+    padding: 2px 9px; margin-top: 12px;
+  }
+
+  /* ── 语义组件库（Editorial 杂志风全套） ── */
+  .lede-quote {
+    font-family: var(--serif); font-size: 17.5px; line-height: 1.78; color: var(--ink);
+    border-left: 3px solid var(--blue); padding: 6px 0 6px 20px; margin: 22px 0;
+  }
+  .lede-quote .hl { background: linear-gradient(transparent 62%, var(--blue-bg) 62%); }
+  blockquote {
+    margin: 22px 0; padding: 16px 20px; background: var(--surface);
+    border: 1px solid var(--line); border-left: 3px solid var(--ink);
+    border-radius: 0 var(--radius) var(--radius) 0; font-family: var(--serif);
+    font-size: 16px; line-height: 1.72; color: var(--ink);
+  }
+  .note {
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 18px; font-size: 13.5px; color: var(--ink-2); line-height: 1.72; margin: 16px 0;
+  }
+  .note b { color: var(--ink); font-weight: 650; }
+  .note.warn { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-ink); }
+  .note.warn b { color: var(--amber-ink); }
+  .note.ok { background: var(--teal-bg); border-color: var(--teal-line); color: var(--teal-ink); }
+  .note.ok b { color: var(--teal-ink); }
+  .note.bad { background: var(--red-bg); border-color: var(--red-line); color: var(--red-ink); }
+  .note.bad b { color: var(--red-ink); }
+
+  /* 卡片网格（兼容 .card.ok / .warn / .bad） */
+  .grid { display: grid; gap: 16px; margin: 16px 0; }
+  .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 820px) { .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .g2, .g3, .g4 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px; margin: 0;
+  }
+  main.sh-article > .card, section > .card { margin: 14px 0; }
+  .card .k { font-size: 11.5px; color: var(--ink-3); font-family: var(--mono); letter-spacing: .06em; margin-bottom: 8px; text-transform: uppercase; }
+  .card p { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.7; }
+  .card.ok   { border-left: 3px solid var(--teal); }
+  .card.warn { border-left: 3px solid var(--amber); }
+  .card.bad  { border-left: 3px solid var(--red); }
+  .card b.tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; margin-right: 6px; border: 1px solid transparent; }
+  .card.ok   b.tag { background: var(--teal-bg);  border-color: var(--teal-line);  color: var(--teal-ink); }
+  .card.warn b.tag { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber-ink); }
+  .card.bad  b.tag { background: var(--red-bg);   border-color: var(--red-line);   color: var(--red-ink); }
+
+  /* 分层架构（支持 .layer.b/.t/.v/.a 及 .sem/.kin/.gov） */
+  .arch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+  @media (max-width: 780px) { .arch { grid-template-columns: 1fr; } }
+  .layer { border-radius: var(--radius); padding: 18px 20px; border: 1px solid var(--line); background: var(--surface); }
+  .layer .lhead { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; margin-bottom: 8px; }
+  .layer .ltag { font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid; }
+  .layer h4 { font-size: 15px; margin: 0; }
+  .layer p { margin: 6px 0 0; font-size: 13.2px; line-height: 1.7; }
+  .layer ul { margin: 8px 0 0; padding-left: 16px; font-size: 13px; color: var(--ink-2); line-height: 1.72; }
+  .layer.b, .layer.sem { background: var(--blue-bg);   border-color: var(--blue-line); }
+  .layer.b h4, .layer.sem h4, .layer.b .ltag { color: var(--blue-ink); border-color: var(--blue-line); }
+  .layer.t { background: var(--teal-bg);   border-color: var(--teal-line); }
+  .layer.t h4, .layer.t .ltag { color: var(--teal-ink); border-color: var(--teal-line); }
+  .layer.v, .layer.gov { background: var(--violet-bg); border-color: var(--violet-line); }
+  .layer.v h4, .layer.gov h4, .layer.v .ltag { color: var(--violet-ink); border-color: var(--violet-line); }
+  .layer.a, .layer.kin { background: var(--amber-bg);  border-color: var(--amber-line); }
+  .layer.a h4, .layer.kin h4, .layer.a .ltag { color: var(--amber-ink); border-color: var(--amber-line); }
+
+  /* 编号步骤轴 */
+  .steps { list-style: none; margin: 16px 0; padding: 0; counter-reset: s; }
+  .steps li { position: relative; padding: 0 0 20px 48px; counter-increment: s; border-left: 1px solid var(--line); margin-left: 15px; }
+  .steps li:last-child { border-left-color: transparent; padding-bottom: 0; }
+  .steps li:before {
+    content: counter(s); position: absolute; left: -16px; top: -2px; width: 31px; height: 31px;
+    border-radius: 50%; background: var(--surface); border: 1px solid var(--line-2); color: var(--ink-2);
+    font-family: var(--mono); font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center;
+  }
+  .steps .st-title { font-size: 15px; font-weight: 650; color: var(--ink); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .steps .st-desc { font-size: 13.5px; color: var(--ink-2); line-height: 1.7; margin-top: 3px; }
+
+  /* 多列流程（支持 .fnode 和 .col） */
+  .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+  @media (max-width: 1000px) { .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { .flow { grid-template-columns: 1fr; } }
+  .flow .fnode, .flow .col {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .flow .fk { font-family: var(--mono); font-size: 11px; color: var(--blue); font-weight: 600; letter-spacing: .06em; }
+  .flow .fnode b { font-size: 14px; color: var(--ink); }
+  .flow .fnode span { font-size: 12.5px; color: var(--ink-2); line-height: 1.65; }
+
+  /* 数字指标卡 */
+  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 16px 0; }
+  @media (max-width: 820px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px) { .metrics { grid-template-columns: 1fr; } }
+  .metric { background: var(--teal-bg); border: 1px solid var(--teal-line); border-radius: var(--radius); padding: 16px 18px; }
+  .metric .mv { font-size: 22px; font-weight: 700; color: var(--teal-ink); letter-spacing: -.02em; line-height: 1.2; }
+  .metric .ml { font-size: 12.5px; color: var(--teal-ink); opacity: .88; margin-top: 6px; line-height: 1.55; }
+
+  /* 时间轴 */
+  .timeline { position: relative; margin: 14px 0 0; padding-left: 26px; }
+  .timeline:before { content: ""; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 1px; background: var(--line-2); }
+  .tl-item { position: relative; padding: 0 0 22px; }
+  .tl-item:last-child { padding-bottom: 0; }
+  .tl-item:before { content: ""; position: absolute; left: -24px; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--surface); border: 2px solid var(--blue); }
+  .tl-year { font-family: var(--mono); font-size: 12px; color: var(--blue); font-weight: 600; }
+  .tl-title { font-size: 15px; font-weight: 650; color: var(--ink); margin: 2px 0 4px; }
+  .tl-desc { font-size: 13.5px; color: var(--ink-2); line-height: 1.7; }
+
+  /* 表格 */
+  .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); margin: 16px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--surface-2); font-weight: 650; font-size: 12.5px; color: var(--ink-2); }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-family: var(--mono); font-size: 12.5px; }
+  .up { color: var(--teal); font-weight: 600; }
+  .down { color: var(--red); font-weight: 600; }
+  .flat { color: var(--ink-3); }
+
+  /* 清单（点 / 勾 / 叉） */
+  .plain { list-style: none; margin: 12px 0; padding: 0; }
+  .plain li { padding: 10px 0 10px 26px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); line-height: 1.7; position: relative; }
+  .plain li:last-child { border-bottom: 0; }
+  .plain li:before { content: ""; position: absolute; left: 6px; top: 18px; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
+  .plain.check li:before { left: 2px; top: 16px; width: 11px; height: 6px; border-radius: 0; border-left: 2px solid var(--teal); border-bottom: 2px solid var(--teal); background: none; transform: rotate(-45deg); }
+  .plain.cross li:before { left: 4px; top: 18px; width: 11px; height: 2px; border-radius: 0; background: var(--red); }
+
+  /* 折叠问答卡（适配自看内参版） */
+  details { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 16px; margin: 10px 0; }
+  details summary { cursor: pointer; font-weight: 650; font-size: 14px; color: var(--ink); list-style: none; display: flex; align-items: center; gap: 8px; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary:before { content: "▸"; font-size: 12px; color: var(--blue); transition: transform .15s; }
+  details[open] summary:before { transform: rotate(90deg); }
+  details > *:not(summary) { margin-top: 10px; font-size: 13.5px; color: var(--ink-2); }
+
+  .foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 12.5px; }
+
+  .toc-toggle { display: none; }
+  @media (max-width: 900px) {
+    .wrap { width: 100%; padding: 0 16px; }
+    .hero { padding: 22px 0 20px; }
+    .layout { grid-template-columns: 1fr; gap: 14px; }
+    .sh-rail { position: static; max-height: none; display: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; }
+    .sh-rail.open { display: block; }
+    main.sh-article { padding-left: 14px; }
+    .toc-toggle {
+      display: flex; align-items: center; gap: 6px; width: 100%; padding: 9px 14px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+      color: var(--ink-2); font: 600 13px/1 var(--sans); cursor: pointer;
+    }
+    .toc-toggle.open svg { transform: rotate(90deg); }
+  }
+  @media print {
+    body { background: #fff; color: #000; }
+    .wb-progress, .sh-rail, .toc-toggle, .sh-top-actions { display: none !important; }
+    .wrap { width: 100%; max-width: none; padding: 0; }
+    .layout { display: block; }
+    main.sh-article { padding: 0; }
+    section { break-inside: avoid; }
+  }
+</style>
+<style id="wb-reader-style">
+:root,
+:root[data-theme="soft-mist"] {
+  --wb-surface-1: #FFFFFF;
+  --wb-surface-2: #FAFAF8;
+  --wb-surface-hover: #F0F0EC;
+  --wb-border-subtle: #E6E6E1;
+  --wb-border-default: #D4D4CD;
+  --wb-ink-1: #16161A;
+  --wb-ink-2: #55555E;
+  --wb-ink-mute: #8B8B94;
+  --wb-ink-faint: #A3A3AC;
+  --wb-accent: #1B5FA8;
+  --wb-accent-soft: #E9F1FB;
+  --wb-accent-edge: #BAD6F3;
+  --wb-indigo: #5346B0;
+  --wb-amber: #9C6110;
+  --wb-teal: #0B6B54;
+  --wb-danger: #A32D2D;
+  --wb-hl-yellow: #FBF0DC;
+  --wb-hl-amber: #FBF0DC;
+  --wb-hl-teal: #E2F5EF;
+  --wb-hl-red: #FBEAEA;
+  --wb-hl-blue: #E9F1FB;
+  --wb-pop-bg: #16161A;
+  --wb-pop-fg: #F8F8F6;
+  --wb-pop-mute: rgba(255, 255, 255, 0.58);
+  --wb-pop-border: rgba(255, 255, 255, 0.14);
+  --wb-shadow-pop: 0 14px 36px rgba(10, 12, 18, 0.28);
+  --wb-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --wb-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:root[data-theme="twilight-dim"] {
+  --wb-surface-1: #24262B;
+  --wb-surface-2: #1F2126;
+  --wb-surface-hover: #2C2F36;
+  --wb-border-subtle: #32343B;
+  --wb-border-default: #444751;
+  --wb-ink-1: #ECECE8;
+  --wb-ink-2: #B8B8B2;
+  --wb-ink-mute: #83837D;
+  --wb-ink-faint: #676762;
+  --wb-accent: #5EA2FF;
+  --wb-accent-soft: rgba(94, 162, 255, 0.16);
+  --wb-accent-edge: rgba(94, 162, 255, 0.36);
+  --wb-indigo: #9B90F5;
+  --wb-amber: #E5A54B;
+  --wb-teal: #34C49B;
+  --wb-danger: #F06D6D;
+  --wb-hl-yellow: rgba(229, 165, 75, 0.24);
+  --wb-hl-amber: rgba(229, 165, 75, 0.24);
+  --wb-hl-teal: rgba(52, 196, 155, 0.22);
+  --wb-hl-red: rgba(240, 109, 109, 0.22);
+  --wb-hl-blue: rgba(94, 162, 255, 0.22);
+  --wb-pop-bg: #121316;
+  --wb-pop-fg: #F2F2EE;
+  --wb-pop-mute: rgba(242, 242, 238, 0.56);
+}
+:root[data-theme="dark"] {
+  --wb-surface-1: #1A1A1D;
+  --wb-surface-2: #151518;
+  --wb-surface-hover: #222226;
+  --wb-border-subtle: rgba(255, 255, 255, 0.10);
+  --wb-border-default: rgba(255, 255, 255, 0.18);
+  --wb-ink-1: rgba(255, 255, 255, 0.90);
+  --wb-ink-2: rgba(255, 255, 255, 0.68);
+  --wb-ink-mute: rgba(255, 255, 255, 0.45);
+  --wb-ink-faint: rgba(255, 255, 255, 0.32);
+  --wb-accent: #4C9AFF;
+  --wb-accent-soft: rgba(76, 154, 255, 0.16);
+  --wb-accent-edge: rgba(76, 154, 255, 0.38);
+  --wb-indigo: #A194FF;
+  --wb-amber: #F5B041;
+  --wb-teal: #2AD09E;
+  --wb-danger: #FF6B74;
+  --wb-hl-yellow: rgba(245, 176, 65, 0.22);
+  --wb-hl-amber: rgba(245, 176, 65, 0.22);
+  --wb-hl-teal: rgba(42, 208, 158, 0.20);
+  --wb-hl-red: rgba(255, 107, 116, 0.22);
+  --wb-hl-blue: rgba(76, 154, 255, 0.22);
+  --wb-pop-bg: #222328;
+  --wb-pop-fg: #FFFFFF;
+  --wb-pop-mute: rgba(255, 255, 255, 0.56);
+}
+
+/* ── 零挤压行内标记（严禁改写字距、内边距或行盒高度） ── */
+mark.wb-hl {
+  color: inherit; background: transparent; padding: 0; margin: 0; border: 0;
+  border-radius: 2px; cursor: pointer;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+mark.wb-hl.wb-mk-red { color: var(--wb-danger); background: var(--wb-hl-red); font-weight: 600; }
+mark.wb-hl.wb-mk-blue { color: var(--wb-accent); background: var(--wb-hl-blue); }
+mark.wb-hl.wb-mk-yellow, mark.wb-hl.wb-mk-amber { background: var(--wb-hl-amber); }
+mark.wb-hl.wb-mk-teal { background: var(--wb-hl-teal); }
+mark.wb-hl.wb-mk-bold { font-weight: 700; }
+mark.wb-hl.wb-mk-u-solid { text-decoration: underline solid var(--wb-indigo); text-underline-offset: 3px; }
+mark.wb-hl.wb-mk-u-wavy { text-decoration: underline wavy var(--wb-danger); text-underline-offset: 3px; }
+mark.wb-hl.wb-mk-u-dashed { text-decoration: underline dashed var(--wb-accent); text-underline-offset: 3px; cursor: help; }
+mark.wb-hl.wb-flash-ring { box-shadow: 0 0 0 2px var(--wb-accent); transition: box-shadow 0.25s ease; }
+
+/* ── 页边距零占宽书签（position: absolute，绝不挪动正文像素） ── */
+.wb-bm-host { position: relative !important; }
+.wb-margin-bookmark {
+  position: absolute; left: -24px; top: 4px; width: 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--wb-amber); cursor: pointer; z-index: 20; user-select: none;
+}
+.wb-margin-bookmark:hover { transform: scale(1.12); }
+
+/* ── 顶部续读浮条 ── */
+#wb-resume-bar {
+  position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 9600;
+  display: none; align-items: center; gap: 12px;
+  background: var(--wb-pop-bg); color: var(--wb-pop-fg); border: 1px solid var(--wb-pop-border);
+  border-radius: 999px; padding: 7px 9px 7px 16px; box-shadow: var(--wb-shadow-pop);
+  font: 400 12.5px/1.3 var(--wb-font-sans); max-width: 90vw;
+}
+#wb-resume-bar.open { display: flex; }
+#wb-resume-bar .wb-res-go {
+  border: 0; background: rgba(255,255,255,.15); color: #fff; border-radius: 999px;
+  padding: 4px 12px; font: 600 12px/1.2 var(--wb-font-sans); cursor: pointer; white-space: nowrap;
+}
+#wb-resume-bar .wb-res-go:hover { background: rgba(255,255,255,.26); }
+#wb-resume-bar .wb-res-x {
+  border: 0; background: none; color: var(--wb-pop-mute); font-size: 16px;
+  cursor: pointer; padding: 0 4px; line-height: 1;
+}
+#wb-resume-bar .wb-res-x:hover { color: #fff; }
+
+/* ── Hover 悬浮批注框 ── */
+#wb-hover-pop {
+  position: fixed; width: 324px; max-width: calc(100vw - 24px); max-height: min(440px, calc(100vh - 28px));
+  overflow-y: auto; background: var(--wb-pop-bg); color: var(--wb-pop-fg);
+  border: 1px solid var(--wb-pop-border); border-radius: 10px; padding: 10px 12px;
+  box-shadow: var(--wb-shadow-pop); z-index: 9500;
+  font: 400 12.5px/1.58 var(--wb-font-sans); display: none;
+}
+#wb-hover-pop.open { display: block; }
+.wb-hp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 11px; color: var(--wb-pop-mute); }
+.wb-hp-type { font-weight: 700; padding: 1px 7px; border-radius: 999px; font-size: 10.5px; }
+.wb-hp-type.t-red { background: rgba(240,109,109,.22); color: #ff9a9a; }
+.wb-hp-type.t-blue { background: rgba(94,162,255,.22); color: #9ac5ff; }
+.wb-hp-type.t-amber { background: rgba(229,165,75,.22); color: #f5c982; }
+.wb-hp-type.t-indigo { background: rgba(155,144,245,.22); color: #c2bbfa; }
+.wb-hp-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.wb-hp-tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,.12); color: var(--wb-pop-fg); }
+.wb-hp-body { white-space: pre-wrap; word-break: break-word; color: var(--wb-pop-fg); }
+.wb-hp-quote { font-size: 11.5px; color: var(--wb-pop-mute); border-left: 2px solid rgba(255,255,255,.25); padding-left: 8px; }
+.wb-hp-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(255,255,255,.1); }
+.wb-hp-btn { border: 0; background: rgba(255,255,255,.10); color: var(--wb-pop-fg); border-radius: 5px; padding: 3px 9px; font-size: 11px; cursor: pointer; font-family: inherit; }
+.wb-hp-btn:hover { background: rgba(255,255,255,.20); }
+.wb-hp-btn.del:hover { background: rgba(240,109,109,.35); color: #fff; }
+.wb-hp-btn.spk { margin-right: auto; }
+
+/* ── 竖排右键菜单（支持选区态 & 空白态智能切换） ── */
+#wb-ctx-menu {
+  position: fixed; z-index: 9700; display: none; flex-direction: column; min-width: 184px;
+  background: var(--wb-surface-1); color: var(--wb-ink-1);
+  border: 1px solid var(--wb-border-default); border-radius: 10px; padding: 5px;
+  box-shadow: var(--wb-shadow-pop); font: 400 12.5px/1.35 var(--wb-font-sans);
+}
+#wb-ctx-menu.open { display: flex; }
+.wb-ctx-btn {
+  border: 0; background: transparent; color: var(--wb-ink-2); padding: 6px 9px;
+  border-radius: 6px; display: flex; align-items: center; gap: 8px; cursor: pointer;
+  font: 500 12.5px/1.3 var(--wb-font-sans); text-align: left; width: 100%;
+}
+.wb-ctx-btn:hover { background: var(--wb-surface-hover); color: var(--wb-ink-1); }
+.wb-ctx-btn.hi { color: var(--wb-accent); font-weight: 600; }
+.wb-ctx-btn.danger:hover { color: var(--wb-danger); background: var(--wb-hl-red); }
+.wb-ctx-ic { width: 15px; display: inline-flex; align-items: center; justify-content: center; font: 700 12px var(--wb-font-mono); flex: none; }
+.wb-sw { width: 10px; height: 10px; border-radius: 3px; border: 1px solid rgba(0,0,0,.15); display: inline-block; }
+.wb-ctx-sep { height: 1px; background: var(--wb-border-subtle); margin: 4px 5px; }
+.wb-ctx-cnt { font: 500 10.5px var(--wb-font-mono); color: var(--wb-ink-mute); padding: 4px 9px 2px; }
+
+/* ── 输入浮层 ── */
+#wb-input-pop {
+  position: fixed; z-index: 9800; display: none; width: min(356px, calc(100vw - 24px));
+  background: var(--wb-surface-1); color: var(--wb-ink-1);
+  border: 1px solid var(--wb-border-default); border-radius: 12px; padding: 13px 14px;
+  box-shadow: var(--wb-shadow-pop); font: 400 12.5px/1.5 var(--wb-font-sans);
+}
+#wb-input-pop.open { display: block; }
+.wb-ip-hd { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+.wb-ip-close { border: 0; background: none; color: var(--wb-ink-mute); font-size: 17px; cursor: pointer; line-height: 1; padding: 0 2px; }
+.wb-ip-close:hover { color: var(--wb-ink-1); }
+.wb-ip-quote {
+  font-size: 12px; color: var(--wb-ink-2); background: var(--wb-surface-2);
+  border: 1px solid var(--wb-border-subtle); border-radius: 7px; padding: 6px 9px;
+  margin-bottom: 8px; max-height: 60px; overflow: hidden; text-overflow: ellipsis;
+}
+.wb-ip-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.wb-ip-chip {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--wb-border-subtle); background: var(--wb-surface-2);
+  color: var(--wb-ink-2); cursor: pointer;
+}
+.wb-ip-chip.on { background: var(--wb-accent-soft); border-color: var(--wb-accent-edge); color: var(--wb-accent); font-weight: 600; }
+#wb-input-pop input, #wb-input-pop textarea {
+  width: 100%; box-sizing: border-box; border: 1px solid var(--wb-border-default);
+  background: var(--wb-surface-2); color: var(--wb-ink-1); border-radius: 7px;
+  padding: 7px 9px; font: 400 12.5px/1.55 var(--wb-font-sans); margin-bottom: 8px; outline: none;
+}
+#wb-input-pop input:focus, #wb-input-pop textarea:focus { border-color: var(--wb-accent); background: var(--wb-surface-1); }
+.wb-ip-ft { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.wb-btn {
+  border: 1px solid var(--wb-border-default); background: var(--wb-surface-2); color: var(--wb-ink-1);
+  padding: 5px 11px; border-radius: 7px; font: 500 12px/1.3 var(--wb-font-sans); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+}
+.wb-btn:hover:not(:disabled) { border-color: var(--wb-accent); color: var(--wb-accent); }
+.wb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.wb-btn-pri { background: var(--wb-ink-1); border-color: var(--wb-ink-1); color: var(--wb-surface-1); font-weight: 600; }
+.wb-btn-pri:hover:not(:disabled) { color: var(--wb-surface-1); opacity: 0.88; }
+
+/* ── 左侧导航台：双页签 + 标记筛选 + 展开/朗读 ── */
+.wb-rail-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+  background: var(--wb-surface-1); border: 1px solid var(--wb-border-subtle);
+  padding: 2px; border-radius: 8px; margin-bottom: 12px;
+}
+.wb-rtab {
+  border: 0; background: transparent; padding: 5px 4px; border-radius: 6px;
+  font: 600 11.5px var(--wb-font-sans); color: var(--wb-ink-mute); cursor: pointer;
+}
+.wb-rtab.on { background: var(--wb-ink-1); color: var(--wb-surface-1); }
+.wb-pin-filter { margin-bottom: 8px; }
+.wb-pin-filter[hidden] { display: none; }
+.wb-pin-filter input {
+  width: 100%; border: 1px solid var(--wb-border-subtle); background: var(--wb-surface-1);
+  color: var(--wb-ink-1); border-radius: 7px; padding: 5px 9px; font: 400 12px var(--wb-font-sans); outline: none;
+}
+.wb-pin-filter input:focus { border-color: var(--wb-accent); }
+.wb-pin-item {
+  padding: 8px 9px; border-radius: 8px; margin-bottom: 6px; cursor: pointer;
+  font-size: 12px; background: var(--wb-surface-1); border: 1px solid var(--wb-border-subtle);
+  color: var(--wb-ink-2); transition: border-color .15s;
+}
+.wb-pin-item:hover { border-color: var(--wb-border-default); }
+.wb-pin-meta { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--wb-ink-mute); margin-bottom: 3px; }
+.wb-pin-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.wb-pin-txt { font-weight: 500; color: var(--wb-ink-1); line-height: 1.45; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.wb-pin-item.open .wb-pin-txt { -webkit-line-clamp: unset; display: block; }
+.wb-pin-ops { display: flex; align-items: center; gap: 6px; margin-top: 5px; justify-content: flex-end; }
+.wb-pin-op { border: 0; background: none; padding: 1px 5px; border-radius: 4px; font-size: 11px; color: var(--wb-ink-mute); cursor: pointer; font-family: inherit; }
+.wb-pin-op:hover { background: var(--wb-surface-hover); color: var(--wb-ink-1); }
+.wb-pin-op.spk { margin-right: auto; color: var(--wb-accent); }
+.wb-pin-empty { padding: 16px 8px; text-align: center; font-size: 11.8px; color: var(--wb-ink-faint); line-height: 1.55; }
+.wb-rail-foot { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--wb-border-subtle); display: flex; flex-direction: column; gap: 6px; }
+.wb-save-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wb-danger); display: none; }
+.wb-save-dot.dirty { display: inline-block; }
+
+/* ── V1/自定义旧文档兼容浮条 ── */
+#wb-float-bar {
+  position: fixed; top: 10px; right: 14px; z-index: 9100; display: inline-flex; align-items: center; gap: 5px;
+  background: var(--wb-surface-1); border: 1px solid var(--wb-border-default); border-radius: 999px;
+  padding: 3px 6px; box-shadow: 0 4px 14px rgba(15,23,42,.14); font: 500 11.5px var(--wb-font-sans); color: var(--wb-ink-1);
+}
+#wb-float-drawer {
+  position: fixed; top: 48px; right: 14px; width: 270px; max-height: calc(100vh - 64px); overflow-y: auto;
+  background: var(--wb-surface-1); color: var(--wb-ink-1); border: 1px solid var(--wb-border-default);
+  border-radius: 11px; padding: 9px; box-shadow: var(--wb-shadow-pop); z-index: 9200; display: none;
+}
+#wb-float-drawer.open { display: block; }
+
+@media print {
+  #wb-hover-pop, #wb-ctx-menu, #wb-input-pop, #wb-float-bar, #wb-float-drawer, #wb-resume-bar, .wb-rail-foot, .sh-top-actions {
+    display: none !important;
+  }
+}
+</style>
+</head>
+<body>
+<div class="wb-progress" aria-hidden="true"><i id="wb-progress-bar"></i></div>
+
+<header class="hero wrap" id="top">
+  <div class="hd-top">
+    <div class="eyebrow"><span class="dot"></span>MarkLite v0.2 · 2026-12-15 · 作者: yxw</div>
+    <div class="sh-top-actions">
+      <div class="sh-theme-seg" title="切换护眼阅读主题">
+        <button class="sh-th-btn on" data-wb-theme-btn="soft-mist">暖纸</button>
+        <button class="sh-th-btn" data-wb-theme-btn="twilight-dim">暗岩</button>
+        <button class="sh-th-btn" data-wb-theme-btn="dark">纯黑</button>
+      </div>
+      <span class="sh-save-stat" data-wb-save-status>自包含可读</span>
+      <button class="sh-save-btn" data-wb-save-btn title="将批注/书签/评论保存回本 HTML 文件（支持本地覆盖或导出叠加）">
+        <span class="wb-save-dot"></span>
+        <span>保存 HTML</span>
+      </button>
+    </div>
+  </div>
+
+  <h1>MarkLite v0.2 架构升级与安全加固：<em>多开标签 · TXT/JSON 编辑 · 零漏洞交付</em></h1>
+  <p class="lede">在不增加任何生产第三方依赖包的前提下，将 MarkLite 从单文档预览器升级为支持 Notepad++ 风格多标签并行、Markdown / JSON / TXT 分流可编辑、全链路 XSS 免疫与跨节点无损批注的 macOS 原生轻量工作台，并通过单元测试、属性测试（fast-check）与 Playwright UI 自动化测试三重验证。</p>
+  <div class="meta">
+    <span class="chip solid">2026-12-15</span>
+    <span class="chip">作者：yxw</span>
+    <span class="chip">版本：v0.2.0（整包 7.3 MB）</span>
+    <span class="chip">验证：16 单测 + 5 属性测试 + 5 E2E UI 测试全绿</span>
+  </div>
+  <div class="doc-tags" aria-label="文档标签">
+    <span class="doc-tag">#架构设计</span>
+    <span class="doc-tag">#个人提效</span>
+    <span class="doc-tag">#漏洞安全</span>
+    <span class="doc-tag">#AI相关</span>
+  </div>
+
+  <div class="quick">
+    <span class="q-badge">3 分钟速览结论</span>
+    <h2>核心决策：保持 Markdown 为核心主航道，单编辑器实例 + 多 TabSession 状态机实现多标签，TXT/JSON 分流无损编辑，HTML 明确不作为编辑格式</h2>
+    <p>本次审计发现的隐患修复与新增架构能力已全部端到端落地并通过实测：</p>
+    <ol>
+      <li><b>安全闭环：</b>消除批注侧边栏/悬浮框/设置弹窗全部 <code>innerHTML</code> XSS 注入面，Mermaid 收紧为 <code>strict</code>，原生 Bridge 增加 HTTP(S) 与图片后缀白名单，<code>~/.marklite/config.json</code> 收紧为 <code>0600</code> 权限。<a href="#s1">看安全加固</a></li>
+      <li><b>既有 Bug 清零：</b>用 RFC 8259 Unicode 转义根治批注含 <code>--&gt;</code> 截断损坏 Markdown 的问题；重构跨节点文本索引使含加粗/代码的划词批注 100% 恢复；修复 AI 总结插入表格不渲染问题。<a href="#s2">看修复细节</a></li>
+      <li><b>多格式边界：</b><code>.md</code> 走富文本 + 源码双模；<code>.json</code> 与 <code>.txt</code> 走带行号、实时语法校验、一键格式化与高亮预览的独立代码工作区（强制外部侧存批注，原文件 0 污染）；<code>.html</code> 仅保留单向导出。<a href="#s3">看多格式方案</a></li>
+      <li><b>多标签与会话恢复：</b>单 TipTap 实例搭配轻量 <code>TabSession[]</code> 快照，开 20 个标签内存几乎零增长，支持防重复激活、多选/拖拽批量打开及下次启动自动恢复全部标签与未保存草稿。<a href="#s4">看多标签架构</a></li>
+    </ol>
+  </div>
+</header>
+
+<div class="wrap layout">
+  <button class="toc-toggle" onclick="this.classList.toggle('open');document.querySelector('.sh-rail').classList.toggle('open')">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+    目录与标记
+  </button>
+
+  <aside class="sh-rail" aria-label="文档导航与批注">
+    <div class="wb-rail-tabs">
+      <button class="wb-rtab on" id="sh-tab-toc">目录 (<span data-wb-toc-count>0</span>)</button>
+      <button class="wb-rtab" id="sh-tab-pin">标记 (<span data-wb-pin-count>0</span>)</button>
+    </div>
+    <div id="sh-panel-toc"></div>
+    <div id="sh-panel-pin" style="display:none">
+      <div class="wb-pin-filter" hidden><input type="search" data-wb-pin-search placeholder="筛选标记或备注…" aria-label="筛选标记"></div>
+      <div data-wb-pin-list="1"></div>
+      <div class="wb-rail-foot">
+        <button class="wb-btn" data-wb-prompt-btn title="生成含章节定位、原句引用与批注意见的结构化改稿指令">复制改稿 Prompt</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="sh-article">
+    <section id="s1">
+      <div class="sec-head">
+        <span class="sec-num">SECTION 01</span>
+        <h2>安全审计发现与纵深防御加固</h2>
+        <p class="sec-sub">切断「恶意文档渲染 XSS → 调用特权 WKScriptMessageHandler 读写本机任意文件」的潜在攻击链。</p>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="mv">0 处</div>
+          <div class="ml">残余未转义 innerHTML 注入点（300 组模糊攻击载荷实测 0 元素注入）</div>
+        </div>
+        <div class="metric">
+          <div class="mv">0600</div>
+          <div class="ml">本机 config.json / session.json 文件 POSIX 权限（目录 0700 隔离）</div>
+        </div>
+        <div class="metric">
+          <div class="mv">SHA-256</div>
+          <div class="ml">外部侧存批注文件名摘要，彻底消除长路径末尾截断碰撞并兼容旧归档</div>
+        </div>
+        <div class="metric">
+          <div class="mv">Strict</div>
+          <div class="ml">Mermaid 渲染安全等级收紧，禁用不可信图表内嵌 HTML 与脚本点击回调</div>
+        </div>
+      </div>
+
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>风险项</th>
+              <th>原实现隐患</th>
+              <th>加固方案与落点模块</th>
+              <th>验证方式</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>批注侧边栏与悬浮框存储型 XSS</b></td>
+              <td><code>quote</code> / <code>note</code> / <code>tag</code> 直接拼入 <code>innerHTML</code>，外部 MD 尾部注释带 <code>&lt;img onerror&gt;</code> 即执行 JS</td>
+              <td>改为纯 DOM API（<code>createElement</code> + <code>textContent</code>）构建卡片与悬浮框；抽离统一 <code>web/src/utils/security.ts</code></td>
+              <td>属性测试 300 组 + Playwright 注入实测 <code>window.__xss === undefined</code></td>
+            </tr>
+            <tr>
+              <td><b>Mermaid 图表脚本执行</b></td>
+              <td><code>securityLevel: 'loose'</code> 允许图表内嵌 HTML 与 JS 回调</td>
+              <td>在 <code>web/src/main.ts</code> 收紧为 <code>securityLevel: 'strict'</code>；<code>lowlight</code> 代码高亮采用纯 DOM AST 渲染</td>
+              <td>静态检查 + 构建验证</td>
+            </tr>
+            <tr>
+              <td><b>原生 Bridge 外部链接与本地资源越权</b></td>
+              <td><code>openExternal</code> 未限制协议；<code>marklite://local-file</code> 可读任意后缀本地文件</td>
+              <td><code>WebBridge.swift</code> 校验仅放行 <code>http/https</code>；<code>LocalWebSchemeHandler</code> 增加图片后缀白名单与 <code>webRoot</code> 目录穿越校验</td>
+              <td>单测 + Swift 6 类型与逻辑核验</td>
+            </tr>
+            <tr>
+              <td><b>凭据文件权限与 ATS 网络策略</b></td>
+              <td><code>config.json</code> 默认 <code>0644</code>；<code>NSAllowsArbitraryLoads</code> 全局放开明文 HTTP</td>
+              <td>写入配置与会话强制设置 <code>0o600</code>；<code>Info.plist</code> 改为 <code>NSAllowsLocalNetworking</code>（兼容本地/局域网 Ollama HTTP，公网强制 HTTPS）</td>
+              <td>原生编译打包核验</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="s2">
+      <div class="sec-head">
+        <span class="sec-num">SECTION 02</span>
+        <h2>右键评论、AI 解释与 AI 总结核心 Bug 修复</h2>
+        <p class="sec-sub">针对审计定位出的 6 项功能缺陷逐一根治，确保跨格式划词、流式输出与落盘往返 100% 可靠。</p>
+      </div>
+
+      <div class="grid g2">
+        <div class="card ok">
+          <div class="k">修复 01 · 尾部注释防截断</div>
+          <p><b>RFC 8259 安全 JSON 编码：</b>在 <code>Annotations.ts</code> 中将 JSON 字符串内的 <code>&lt;</code> 与 <code>&gt;</code> 统一编码为标准 <code>\u003c</code> 与 <code>\u003e</code>。即使批注原文或 AI 解释含 <code>A --&gt; B</code> 或 <code>&lt;!--</code>，也绝不会提前闭合 HTML 注释，且 <code>JSON.parse</code> 原生无损解码。</p>
+        </div>
+        <div class="card ok">
+          <div class="k">修复 02 · 跨内联格式节点恢复</div>
+          <p><b>扁平化字符位置映射表：</b>重构 <code>findQuoteRangeInDoc</code>，建立跨 ProseMirror TextNode 的连续字符到文档 <code>pos</code> 的精确索引；选中含 <code>**加粗**</code>、<code>`代码`</code> 或跨单元格的句子添加批注，重开文件后 100% 精准恢复高亮并按 <code>annId</code> 精确删除。</p>
+        </div>
+        <div class="card ok">
+          <div class="k">修复 03 · AI 总结块级表格渲染</div>
+          <p><b>绕过 inline 解析限制：</b>定位到 <code>tiptap-markdown</code> 默认 <code>insertContentAt</code> 硬编码 <code>{ inline: true }</code> 且选区在表格内会塞入末尾单元格的根因；改用块级解析 + 顶层块边界定位（<code>$to.after(1)</code>），让 AI 生成的 Markdown 表格与标题在原表格正下方完整渲染为真实 HTML <code>&lt;table&gt;</code>。</p>
+        </div>
+        <div class="card ok">
+          <div class="k">修复 04 · 流式标签隔离与右键选区保持</div>
+          <p><b>消除串写与失焦：</b>AI 解释流绑定发起时的 <code>targetTabId</code> 并采用单节点增量更新，切标签不串改、侧边栏不闪烁；在 <code>&lt;textarea&gt;</code> 右键按下瞬间锁定并恢复选区，避免在代码区空白处点右键导致已选文字丢失。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="s3">
+      <div class="sec-head">
+        <span class="sec-num">SECTION 03</span>
+        <h2>多格式策略：Markdown / JSON / TXT 分流编辑（拒绝 HTML 臃肿化）</h2>
+        <p class="sec-sub">零新增第三方编辑器体积（不引入数 MB 的 Monaco/CodeMirror），保持 7.3 MB 极致轻量的同时打通高频纯文本与结构化数据编辑。</p>
+      </div>
+
+      <div class="lede-quote">
+        格式扩展的铁律是 <span class="hl">绝不让富文本解析器污染纯文本与 JSON 语法</span>，且一切非 Markdown 文件的批注强制走外部侧存。
+      </div>
+
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>文档格式</th>
+              <th>支持定位</th>
+              <th>专属编辑体验</th>
+              <th>右键评论 / AI 能力与批注落盘策略</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>Markdown</b><br><code>.md / .markdown / .mdx</code></td>
+              <td class="up">核心主航道（Owner）</td>
+              <td>Typora 所见即所得 + YAML Frontmatter 属性卡 + <code>⌘/</code> 源码模式无损切换 + KaTeX/Mermaid/Alerts 装饰器</td>
+              <td>全套颜色标记、评论、标签、书签、AI 解释与总结；支持尾部隐藏注释或外部侧存切换</td>
+            </tr>
+            <tr>
+              <td><b>JSON 数据</b><br><code>.json / .jsonc</code></td>
+              <td class="up">结构化可编辑（Alternate）</td>
+              <td>同步行号栏 + 2 空格 Tab 缩进 + 实时语法行列校验 + 一键格式化/单行压缩 + <code>lowlight</code> 语法高亮预览 + 左侧顶层 Key 大纲</td>
+              <td>支持右键评论、标签、AI 解释字段、AI 总结或转 Markdown 表格；<b>强制外部侧存（原 JSON 100% 零污染，语法不破损）</b></td>
+            </tr>
+            <tr>
+              <td><b>纯文本 / 日志</b><br><code>.txt / .log / .csv</code></td>
+              <td class="up">原样可编辑（Alternate）</td>
+              <td>同步行号栏 + 等宽编辑 + 自动换行切换，彻底避免被 TipTap 误解析改写 <code>#</code> 或缩进</td>
+              <td>支持右键评论、标签、AI 解释与总结；<b>强制外部侧存（原 TXT 100% 零改动）</b></td>
+            </tr>
+            <tr>
+              <td><b>HTML 网页</b><br><code>.html / .htm</code></td>
+              <td class="down">明确不作为编辑格式</td>
+              <td>文件树自动过滤，外部传入时友好拦截提示；保留「单向导出自包含 HTML / PDF」</td>
+              <td>避免富文本吞样式及复杂内嵌脚本带来的 WebView 安全风险，交由系统浏览器查看</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="s4">
+      <div class="sec-head">
+        <span class="sec-num">SECTION 04</span>
+        <h2>Notepad++ 风格多开标签页与会话自动恢复架构</h2>
+        <p class="sec-sub">单 WKWebView + 单 TipTap 实例 + 多 TabSession 内存状态机，兼顾极速切换、低内存占用与草稿防丢。</p>
+      </div>
+
+      <div class="arch">
+        <div class="layer b">
+          <div class="l-hd"><b>原生入口与生命周期层（Swift 6 / AppKit）</b><span>main.swift · MainWindowController.swift</span></div>
+          <p>支持命令行多参数、Finder 批量打开、拖拽多文件及 <code>NSOpenPanel</code> 多选；菜单栏接管 <code>⌘T</code> 新建标签、<code>⌘W</code> 关闭标签、<code>⌘⇧[ / ]</code> 切换标签；拦截 <code>windowShouldClose</code> 触发前端脏文件刷盘与会话落盘。</p>
+        </div>
+        <div class="layer t">
+          <div class="l-hd"><b>多标签状态机（Pure TypeScript State Machine）</b><span>web/src/tabs/TabManager.ts</span></div>
+          <p>维护 <code>tabs: TabSession[]</code>，封装路径防重激活（同路径文件直接切过去不重开）、初始空白欢迎页智能原地替换、跨标签状态隔离（正文/Frontmatter/批注/滚动条/选区互不干扰）及 <code>⌃Tab</code> / <code>⌘1~9</code> 导航。</p>
+        </div>
+        <div class="layer v">
+          <div class="l-hd"><b>会话持久化与草稿保护层</b><span>~/.marklite/session.json (0600)</span></div>
+          <p>每次标签变动 400ms 防抖写入 <code>session.json</code>，不仅记录已落盘文件路径与激活索引，还完整保存未命名新建草稿的正文与批注；下次启动自动满血恢复现场。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="s5">
+      <div class="sec-head">
+        <span class="sec-num">SECTION 05</span>
+        <h2>三位一体自动化验证与实测证据</h2>
+        <p class="sec-sub">单元测试 + 属性测试（Property-Based Testing）+ 真实浏览器 UI 自动化测试全覆盖，测试阶段主动捕获并消灭 2 个深层边界缺陷。</p>
+      </div>
+
+      <ul class="plain check">
+        <li><b>Vitest 单元测试（16 项全绿）：</b>覆盖 Frontmatter 无损往返、<code>--&gt;</code> 安全编码、跨加粗/行内代码 ProseMirror 批注恢复与按 ID 删除、格式检测与 HTML 拒绝、JSON 行列报错与格式化、XSS/URL 安全边界及 <code>TabManager</code> 状态隔离。</li>
+        <li><b>fast-check 属性测试（5 大不变量 · 1,100+ 组随机模糊输入全绿）：</b>证明任意恶意字符串下批注序列化 100% 往返恒等、<code>escapeHtml</code> 零 DOM 元素注入、JSON 格式化语义恒等、代码块内伪 XML 字节恒等、任意随机 <code>open/new/edit/switch/close</code> 操作序列下无重复路径且永远存在合法激活标签（实测抓出并修复了关闭唯一标签时的空数组访问边界）。</li>
+        <li><b>Playwright 真实 Chrome E2E UI 测试（5 大用户旅程全绿 · 0 页面异常）：</b>端到端验证多标签打开/去重/刷新会话恢复、右键注入含 XSS 与 <code>--&gt;</code> 评论的悬浮框渲染与安全落盘、AI 解释与总结插入真实 HTML <code>&lt;table&gt;</code>、JSON 实时语法纠错/格式化/高亮预览/零污染侧存批注（实测抓出并修复了 <code>&lt;textarea&gt;</code> 右键清空选区的交互痛点）。</li>
+        <li><b>原生工程门禁与打包实测：</b><code>./scripts/precommit_check.sh</code> 五重门禁通过，<code>./scripts/build_app.sh</code> 产出的 <code>build/MarkLite.app</code> 编译签名成功（体积 7.3 MB）。</li>
+      </ul>
+
+      <details>
+        <summary>复现全部自动化测试与打包验证的命令清单</summary>
+        <pre><code># 1. 运行五重提交前门禁（隐私扫描 + 许可检查 + tsc + Vitest 单测与 fast-check 属性测试 + Swift 6 类型检查）
+./scripts/precommit_check.sh
+
+# 2. 运行 Playwright 真实无头浏览器端到端 UI 自动化测试
+cd web &amp;&amp; npm run test:ui
+
+# 3. 构建并签名 macOS 原生应用包 build/MarkLite.app
+./scripts/build_app.sh</code></pre>
+      </details>
+    </section>
+
+    <div class="foot">生成于 2026-12-15 · 作者: yxw</div>
+  </main>
+</div>
+
+<script id="wb-annotations" type="application/json">
+{
+  "version": 1,
+  "updated_at": "",
+  "items": []
+}
+</script>
+<script id="wb-reader-engine">
+(function () {
+  if (window.__WB_READER_BOOTED__) return;
+  window.__WB_READER_BOOTED__ = true;
+
+  var CTX = window.__WB_CTX__ || { workbench: false, filePath: '', apiBase: '' };
+  var API_BASE = (CTX.apiBase || '').replace(/\/$/, '');
+  var THEME_KEY = 'wb.html.theme';
+  var DOC_KEY = (CTX.filePath || (location.pathname + location.search) || document.title || 'doc');
+  var RPOS_KEY = 'wb.rpos:' + DOC_KEY;
+
+  var fileHandle = null;
+  var writingHandle = false;
+  var queuedHandleWrite = false;
+  var annotations = [];
+  var dirty = false;
+  var pendingSelection = null;
+  var lastSelection = null;
+  var lastCtxPoint = { x: 0, y: 0 };
+  var activeEditId = '';
+  var activeMode = 'comment';
+  var hoverTimer = null;
+  var currentHoverId = '';
+  var pinFilterKw = '';
+
+  // ── 工具函数 ──
+  function qs(sel, root) { return (root || document).querySelector(sel); }
+  function qsa(sel, root) { return [].slice.call((root || document).querySelectorAll(sel)); }
+  function el(tag, cls, txt) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt !== undefined && txt !== null) n.textContent = txt;
+    return n;
+  }
+  function nowStr() {
+    var d = new Date();
+    var p = function (v) { return v < 10 ? '0' + v : String(v); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function genId() {
+    return 'ann_' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
+  }
+  function svgIcon(pathD, size, fill) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var s = document.createElementNS(ns, 'svg');
+    s.setAttribute('width', String(size || 14));
+    s.setAttribute('height', String(size || 14));
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('fill', fill || 'none');
+    s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('stroke-width', '1.9');
+    s.setAttribute('stroke-linecap', 'round');
+    s.setAttribute('stroke-linejoin', 'round');
+    var p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', pathD);
+    s.appendChild(p);
+    return s;
+  }
+  function speakTerm(text) {
+    if (!('speechSynthesis' in window) || !text) return;
+    try {
+      window.speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(text);
+      u.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US';
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  function findContentRoot() {
+    return qs('article.sh-article') || qs('main') || qs('#main') || document.body;
+  }
+  function findIndexRoot() {
+    return document.body || findContentRoot();
+  }
+
+  function loadAnnotations() {
+    var tag = document.getElementById('wb-annotations');
+    if (!tag) return [];
+    try {
+      var parsed = JSON.parse((tag.textContent || '{}').trim() || '{}');
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && Array.isArray(parsed.items)) return parsed.items;
+    } catch (e) {}
+    return [];
+  }
+
+  function syncAnnotationScriptTag() {
+    var tag = document.getElementById('wb-annotations');
+    if (!tag) {
+      tag = document.createElement('script');
+      tag.id = 'wb-annotations';
+      tag.type = 'application/json';
+      document.body.appendChild(tag);
+    }
+    var payload = { version: 1, updated_at: nowStr(), items: annotations };
+    tag.textContent = '\n' + JSON.stringify(payload, null, 2).replace(/</g, '\\u003c') + '\n';
+  }
+
+  function copyTextToClipboard(text, onOk, onFail) {
+    if (!text) return;
+    function fallback() {
+      var prev = document.activeElement;
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+      document.body.appendChild(ta);
+      var ok = false;
+      try {
+        ta.focus({ preventScroll: true }); ta.select(); ta.setSelectionRange(0, text.length);
+        ok = document.execCommand('copy');
+      } catch (e) { ok = false; }
+      finally {
+        ta.remove();
+        if (prev && prev.focus) { try { prev.focus({ preventScroll: true }); } catch (e) {} }
+      }
+      if (ok) { if (onOk) onOk(); } else if (onFail) { onFail(); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { if (onOk) onOk(); }, fallback);
+    } else { fallback(); }
+  }
+
+  // ── 三档护眼主题 ──
+  function applyTheme(th) {
+    if (th !== 'soft-mist' && th !== 'twilight-dim' && th !== 'dark') th = 'soft-mist';
+    document.documentElement.setAttribute('data-theme', th);
+    try { localStorage.setItem(THEME_KEY, th); } catch (e) {}
+    qsa('[data-wb-theme-btn]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-wb-theme-btn') === th);
+    });
+  }
+  function initTheme() {
+    var saved = '';
+    try { saved = localStorage.getItem(THEME_KEY) || ''; } catch (e) {}
+    applyTheme(saved || document.documentElement.getAttribute('data-theme') || 'soft-mist');
+  }
+
+  // ── 文本采集与 W3C TextQuoteSelector 锚定（Zero Layout Shift） ──
+  function isSkippedNode(node) {
+    var cur = node.nodeType === 3 ? node.parentElement : node;
+    while (cur && cur !== document.body) {
+      if (cur.hasAttribute && cur.hasAttribute('data-wb-runtime')) return true;
+      if (cur.classList && (
+        cur.classList.contains('sh-rail') ||
+        cur.classList.contains('sh-top-actions') ||
+        cur.classList.contains('hd-top') ||
+        cur.classList.contains('toc-toggle') ||
+        cur.classList.contains('wb-progress')
+      )) return true;
+      var tn = cur.tagName;
+      if (tn === 'NAV' || tn === 'BUTTON' || tn === 'SCRIPT' || tn === 'STYLE' || tn === 'NOSCRIPT' || tn === 'TEXTAREA' || tn === 'INPUT' || tn === 'SVG') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function collectTextIndex(root) {
+    var nodes = [];
+    var total = '';
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var n;
+    while ((n = w.nextNode())) {
+      if (!n.nodeValue || isSkippedNode(n)) continue;
+      var start = total.length;
+      total += n.nodeValue;
+      nodes.push({ node: n, start: start, end: total.length });
+    }
+    return { nodes: nodes, text: total };
+  }
+
+  function boundaryToOffset(idx, container, offset) {
+    for (var i = 0; i < idx.nodes.length; i++) {
+      if (idx.nodes[i].node === container) {
+        return idx.nodes[i].start + Math.min(offset, idx.nodes[i].node.nodeValue.length);
+      }
+    }
+    try {
+      var probe = document.createRange();
+      probe.setStart(container, offset);
+      probe.collapse(true);
+      var nr = document.createRange();
+      for (var j = 0; j < idx.nodes.length; j++) {
+        var seg = idx.nodes[j];
+        nr.selectNodeContents(seg.node);
+        if (probe.compareBoundaryPoints(Range.START_TO_START, nr) <= 0) return seg.start;
+        if (probe.compareBoundaryPoints(Range.START_TO_END, nr) < 0) return seg.start;
+      }
+      return idx.text.length;
+    } catch (e) { return -1; }
+  }
+
+  function rangeToOffsets(root, range) {
+    var idx = collectTextIndex(root);
+    var sOff = boundaryToOffset(idx, range.startContainer, range.startOffset);
+    var eOff = boundaryToOffset(idx, range.endContainer, range.endOffset);
+    if (sOff < 0 || eOff <= sOff) return null;
+    while (sOff < eOff && /\s/.test(idx.text.charAt(sOff))) sOff++;
+    while (eOff > sOff && /\s/.test(idx.text.charAt(eOff - 1))) eOff--;
+    if (eOff <= sOff) return null;
+    var exact = idx.text.slice(sOff, eOff);
+    if (!exact.trim()) return null;
+    var prefix = idx.text.slice(Math.max(0, sOff - 32), sOff);
+    var suffix = idx.text.slice(eOff, Math.min(idx.text.length, eOff + 32));
+    return { exact: exact, prefix: prefix, suffix: suffix, start: sOff, end: eOff };
+  }
+
+  function findBestOffset(text, selector) {
+    if (!selector || !selector.exact) return null;
+    var exact = selector.exact, prefix = selector.prefix || '', suffix = selector.suffix || '';
+    var candidates = [], pos = 0;
+    while (true) {
+      var found = text.indexOf(exact, pos);
+      if (found < 0) break;
+      var score = 0;
+      if (prefix) {
+        var before = text.slice(Math.max(0, found - prefix.length), found);
+        for (var i = 1; i <= Math.min(before.length, prefix.length); i++) {
+          if (before.slice(-i) === prefix.slice(-i)) score += 2;
+        }
+      }
+      if (suffix) {
+        var after = text.slice(found + exact.length, found + exact.length + suffix.length);
+        for (var j = 1; j <= Math.min(after.length, suffix.length); j++) {
+          if (after.slice(0, j) === suffix.slice(0, j)) score += 2;
+        }
+      }
+      candidates.push({ start: found, end: found + exact.length, score: score });
+      pos = found + Math.max(1, exact.length);
+    }
+    if (candidates.length) {
+      candidates.sort(function (a, b) { return b.score - a.score; });
+      return candidates[0];
+    }
+    var trimmed = exact.trim();
+    if (trimmed && trimmed !== exact) {
+      var idx2 = text.indexOf(trimmed);
+      if (idx2 >= 0) return { start: idx2, end: idx2 + trimmed.length };
+    }
+    return null;
+  }
+
+  function clearHydratedMarks() {
+    qsa('mark[data-wb-hydrated="1"]').forEach(function (mk) {
+      var parent = mk.parentNode;
+      if (!parent) return;
+      while (mk.firstChild) parent.insertBefore(mk.firstChild, mk);
+      parent.removeChild(mk);
+      parent.normalize();
+    });
+    qsa('.wb-margin-bookmark[data-wb-runtime="1"]').forEach(function (bm) {
+      if (bm.parentNode) bm.parentNode.removeChild(bm);
+    });
+    qsa('.wb-bm-host').forEach(function (host) { host.classList.remove('wb-bm-host'); });
+  }
+
+  function classesForItem(it) {
+    var cls = ['wb-hl'];
+    if (it.color === 'red') cls.push('wb-mk-red');
+    else if (it.color === 'blue') cls.push('wb-mk-blue');
+    else if (it.color === 'teal') cls.push('wb-mk-teal');
+    else if (it.color === 'yellow' || it.color === 'amber') cls.push('wb-mk-amber');
+    if (it.bold) cls.push('wb-mk-bold');
+    if (it.type === 'comment') cls.push('wb-mk-u-wavy');
+    else if (it.type === 'explain') cls.push('wb-mk-u-dashed');
+    else if (it.type === 'tag' || it.underline) cls.push('wb-mk-u-solid');
+    if (!it.color && !it.bold && it.type === 'comment') cls.push('wb-mk-red');
+    if (!it.color && !it.bold && it.type === 'explain') cls.push('wb-mk-blue');
+    if (!it.color && !it.bold && it.type === 'bookmark') cls.push('wb-mk-amber');
+    return cls.join(' ');
+  }
+
+  function attachBookmarkIcon(targetEl, item) {
+    var block = targetEl;
+    while (block && block !== document.body) {
+      var tn = block.tagName;
+      if (tn === 'P' || tn === 'LI' || tn === 'H1' || tn === 'H2' || tn === 'H3' || tn === 'H4' || tn === 'TD' || tn === 'TH' || tn === 'BLOCKQUOTE' || tn === 'DIV') break;
+      block = block.parentElement;
+    }
+    if (!block || block === document.body) return;
+    block.classList.add('wb-bm-host');
+    var pin = el('span', 'wb-margin-bookmark');
+    pin.setAttribute('data-wb-runtime', '1');
+    pin.setAttribute('data-wb-ann-id', item.id);
+    pin.setAttribute('title', item.note || '书签备注');
+    pin.appendChild(svgIcon('M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z', 14, 'currentColor'));
+    block.insertBefore(pin, block.firstChild);
+  }
+
+  function wrapRangeOffsets(root, startOff, endOff, item) {
+    var idx = collectTextIndex(root);
+    var firstMark = null;
+    for (var i = 0; i < idx.nodes.length; i++) {
+      var seg = idx.nodes[i];
+      if (seg.end <= startOff || seg.start >= endOff) continue;
+      var localStart = Math.max(0, startOff - seg.start);
+      var localEnd = Math.min(seg.node.nodeValue.length, endOff - seg.start);
+      if (localEnd <= localStart) continue;
+      var txtNode = seg.node;
+      var mid = txtNode;
+      if (localStart > 0) mid = txtNode.splitText(localStart);
+      if (localEnd - localStart < mid.nodeValue.length) mid.splitText(localEnd - localStart);
+      var mk = document.createElement('mark');
+      mk.className = classesForItem(item);
+      mk.setAttribute('data-wb-hydrated', '1');
+      mk.setAttribute('data-wb-ann-id', item.id);
+      mid.parentNode.insertBefore(mk, mid);
+      mk.appendChild(mid);
+      if (!firstMark) firstMark = mk;
+    }
+    if (firstMark && item.type === 'bookmark') attachBookmarkIcon(firstMark, item);
+    return !!firstMark;
+  }
+
+  function renderAnnotations() {
+    var root = findIndexRoot();
+    clearHydratedMarks();
+    var unmatched = {};
+    annotations.forEach(function (it) {
+      var idx = collectTextIndex(root);
+      var hit = findBestOffset(idx.text, it.selector);
+      if (!hit) { unmatched[it.id] = true; return; }
+      if (!wrapRangeOffsets(root, hit.start, hit.end, it)) unmatched[it.id] = true;
+    });
+    renderPinList(unmatched);
+    updatePinCounts();
+  }
+
+  // ── 精准采集 AI 解释上下文（章节标题 + 当前段 + 前后段） ──
+  function captureExplainContext(range, fallbackSel) {
+    function clean(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    function visible(node) {
+      if (!node) return false;
+      var cs = window.getComputedStyle ? window.getComputedStyle(node) : null;
+      return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden' && !node.hasAttribute('hidden'));
+    }
+    if (!range) return ((fallbackSel && fallbackSel.prefix) || '') + ((fallbackSel && fallbackSel.exact) || '') + ((fallbackSel && fallbackSel.suffix) || '');
+    var node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    if (!node || !node.closest) return '';
+    var block = node.closest('p, li, h1, h2, h3, h4, td, th, blockquote, pre');
+    if (!block) block = node;
+    function nearby(dir) {
+      var sib = dir < 0 ? block.previousElementSibling : block.nextElementSibling;
+      var guard = 0;
+      while (sib && guard++ < 3) {
+        var t = clean(sib.textContent);
+        if (visible(sib) && t.length >= 8 && !sib.closest('.sh-rail, .wb-progress')) return t.slice(0, 400);
+        sib = dir < 0 ? sib.previousElementSibling : sib.nextElementSibling;
+      }
+      return '';
+    }
+    var sec = block.closest('section');
+    var hd = sec && sec.querySelector('h2, h3');
+    var parts = [];
+    if (hd && visible(hd)) parts.push('【所在章节】' + clean(hd.textContent));
+    var bef = nearby(-1);
+    if (bef) parts.push('【上文】' + bef);
+    parts.push('【当前段】' + clean(block.textContent).slice(0, 800));
+    var aft = nearby(1);
+    if (aft) parts.push('【下文】' + aft);
+    return parts.join('\n');
+  }
+
+  // ── Hover Popover ──
+  function ensureHoverPop() {
+    var pop = document.getElementById('wb-hover-pop');
+    if (pop) return pop;
+    pop = el('div');
+    pop.id = 'wb-hover-pop';
+    pop.setAttribute('data-wb-runtime', '1');
+    pop.addEventListener('mouseenter', function () { if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; } });
+    pop.addEventListener('mouseleave', scheduleHidePop);
+    document.body.appendChild(pop);
+    return pop;
+  }
+
+  function typeMeta(it) {
+    if (it.type === 'comment') return { label: '批注评论', cls: 't-red' };
+    if (it.type === 'explain') return { label: it.ai_generated ? 'AI 解释' : '术语解释', cls: 't-blue' };
+    if (it.type === 'bookmark') return { label: '页边书签', cls: 't-amber' };
+    if (it.type === 'tag') return { label: '标签标记', cls: 't-indigo' };
+    return { label: '行内高亮', cls: 't-blue' };
+  }
+
+  function showHoverPopForId(annId, anchorEl) {
+    var it = annotations.filter(function (x) { return x.id === annId; })[0];
+    if (!it || !anchorEl) return;
+    currentHoverId = annId;
+    var pop = ensureHoverPop();
+    pop.innerHTML = '';
+
+    var meta = typeMeta(it);
+    var head = el('div', 'wb-hp-head');
+    head.appendChild(el('span', 'wb-hp-type ' + meta.cls, meta.label));
+    head.appendChild(el('span', '', (it.author || 'yxw') + ' · ' + (it.ts || '').slice(5, 16)));
+    pop.appendChild(head);
+
+    if (it.tags && it.tags.length) {
+      var tagsBox = el('div', 'wb-hp-tags');
+      it.tags.forEach(function (tg) {
+        tagsBox.appendChild(el('span', 'wb-hp-tag', tg.charAt(0) === '#' ? tg : '#' + tg));
+      });
+      pop.appendChild(tagsBox);
+    }
+
+    if (it.note) pop.appendChild(el('div', 'wb-hp-body', it.note));
+    else if (it.selector && it.selector.exact) pop.appendChild(el('div', 'wb-hp-quote', it.selector.exact));
+
+    var foot = el('div', 'wb-hp-foot');
+    var exactTxt = (it.selector && it.selector.exact) ? it.selector.exact.trim() : '';
+    if ('speechSynthesis' in window && exactTxt && exactTxt.length <= 80) {
+      var spkBtn = el('button', 'wb-hp-btn spk', '朗读');
+      spkBtn.addEventListener('click', function (ev) { ev.stopPropagation(); speakTerm(exactTxt); });
+      foot.appendChild(spkBtn);
+    }
+    var editBtn = el('button', 'wb-hp-btn', '编辑');
+    editBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation(); hideHoverPop();
+      var r = anchorEl.getBoundingClientRect();
+      openInputForEdit(it, r.left, r.bottom + 8);
+    });
+    var delBtn = el('button', 'wb-hp-btn del', '删除');
+    delBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation(); hideHoverPop();
+      deleteAnnotation(it.id);
+    });
+    foot.appendChild(editBtn);
+    foot.appendChild(delBtn);
+    pop.appendChild(foot);
+
+    pop.classList.add('open');
+    var rect = anchorEl.getBoundingClientRect();
+    var pw = pop.offsetWidth || 324, ph = pop.offsetHeight || 110;
+    var left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left));
+    var top = rect.top - ph - 10;
+    if (top < 10) top = Math.min(window.innerHeight - ph - 10, rect.bottom + 10);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+  function hideHoverPop() {
+    var pop = document.getElementById('wb-hover-pop');
+    if (pop) pop.classList.remove('open');
+    currentHoverId = '';
+  }
+  function scheduleHidePop() {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(hideHoverPop, 180);
+  }
+
+  // ── 空白处智能捕捉光标附近短句作书签锚点 ──
+  function captureSnippetAtPoint(x, y) {
+    var caret = null;
+    if (document.caretRangeFromPoint) {
+      caret = document.caretRangeFromPoint(x, y);
+    } else if (document.caretPositionFromPoint) {
+      var cp = document.caretPositionFromPoint(x, y);
+      if (cp) { caret = document.createRange(); caret.setStart(cp.offsetNode, cp.offset); }
+    }
+    var root = findIndexRoot();
+    if (caret && caret.startContainer && caret.startContainer.nodeType === 3 && !isSkippedNode(caret.startContainer)) {
+      var txt = caret.startContainer.nodeValue || '';
+      var off = Math.min(caret.startOffset, txt.length);
+      var s = off, e = Math.min(txt.length, off + 24);
+      while (s > 0 && e - s < 12 && !/[\n。！？；]/.test(txt.charAt(s - 1))) s--;
+      var r = document.createRange();
+      r.setStart(caret.startContainer, s);
+      r.setEnd(caret.startContainer, e);
+      var info = rangeToOffsets(root, r);
+      if (info) { info.section = nearestSectionTitle(r); return info; }
+    }
+    var hitEl = document.elementFromPoint(x, y);
+    var blk = hitEl && hitEl.closest ? hitEl.closest('p, li, h2, h3, td, blockquote, div.card, div.note') : null;
+    if (blk && !isSkippedNode(blk)) {
+      var w = document.createTreeWalker(blk, NodeFilter.SHOW_TEXT, null);
+      var tn;
+      while ((tn = w.nextNode())) {
+        if (tn.nodeValue && tn.nodeValue.trim() && !isSkippedNode(tn)) {
+          var r2 = document.createRange();
+          var trimmed = tn.nodeValue.trim();
+          var startIdx = tn.nodeValue.indexOf(trimmed);
+          r2.setStart(tn, startIdx);
+          r2.setEnd(tn, Math.min(tn.nodeValue.length, startIdx + Math.min(24, trimmed.length)));
+          var info2 = rangeToOffsets(root, r2);
+          if (info2) { info2.section = nearestSectionTitle(r2); return info2; }
+        }
+      }
+    }
+    return null;
+  }
+
+  // ── 竖排右键菜单（支持选区态 & 空白态） ──
+  function ensureCtxMenu() {
+    var menu = document.getElementById('wb-ctx-menu');
+    if (menu) return menu;
+    menu = el('div');
+    menu.id = 'wb-ctx-menu';
+    menu.setAttribute('data-wb-runtime', '1');
+
+    function addBtn(label, opts, cls, scope) {
+      var b = el('button', 'wb-ctx-btn' + (cls ? ' ' + cls : ''));
+      if (scope) b.setAttribute('data-ctx-scope', scope);
+      if (opts.dot) {
+        var icWrap = el('span', 'wb-ctx-ic');
+        var d = el('span', 'wb-sw');
+        d.style.background = opts.dot;
+        icWrap.appendChild(d);
+        b.appendChild(icWrap);
+      } else if (opts.svg) {
+        var icWrap2 = el('span', 'wb-ctx-ic');
+        icWrap2.appendChild(svgIcon(opts.svg, 13));
+        b.appendChild(icWrap2);
+      } else if (opts.ic) {
+        b.appendChild(el('span', 'wb-ctx-ic', opts.ic));
+      }
+      b.appendChild(document.createTextNode(label));
+      b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        hideCtxMenu();
+        opts.onClick(e);
+      });
+      menu.appendChild(b);
+      return b;
+    }
+    function addSep(scope) {
+      var s = el('div', 'wb-ctx-sep');
+      if (scope) s.setAttribute('data-ctx-scope', scope);
+      menu.appendChild(s);
+    }
+
+    // 选区专属操作
+    addBtn('标红重点', { dot: '#A32D2D', onClick: function () { applyQuickStyle({ color: 'red' }); } }, '', 'sel');
+    addBtn('重点 · 琥珀底', { dot: '#EFD5A4', onClick: function () { applyQuickStyle({ color: 'amber' }); } }, '', 'sel');
+    addBtn('重点 · 青绿底', { dot: '#ABDFD1', onClick: function () { applyQuickStyle({ color: 'teal' }); } }, '', 'sel');
+    addBtn('重点 · 蓝底', { dot: '#BAD6F3', onClick: function () { applyQuickStyle({ color: 'blue' }); } }, '', 'sel');
+    addBtn('加粗 / 下划线', { ic: 'B', onClick: function () { applyQuickStyle({ bold: true, underline: true }); } }, '', 'sel');
+    addSep('sel');
+    addBtn('添加评论', {
+      svg: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+      onClick: function (e) { openInputForNew('comment', e.clientX, e.clientY); },
+    }, 'hi', 'sel');
+    addBtn('添加解释 / AI', {
+      svg: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2h6c0-.8.4-1.5 1-2A7 7 0 0 0 12 2z',
+      onClick: function (e) { openInputForNew('explain', e.clientX, e.clientY); },
+    }, '', 'sel');
+    addBtn('添加标签', {
+      svg: 'M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z',
+      onClick: function (e) { openInputForNew('tag', e.clientX, e.clientY); },
+    }, '', 'sel');
+    addBtn('复制选中文字', {
+      svg: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2',
+      onClick: function () {
+        var txt = (pendingSelection && pendingSelection.exact) || '';
+        pendingSelection = null;
+        if (txt) copyTextToClipboard(txt, function () { setSaveStatus('已复制选中文字', dirty); });
+      },
+    }, '', 'sel');
+    addSep('sel');
+
+    // 通用操作（选区与空白处均可用）
+    addBtn('在此处插书签', {
+      svg: 'M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z',
+      onClick: function (e) {
+        if (!pendingSelection) pendingSelection = captureSnippetAtPoint(lastCtxPoint.x, lastCtxPoint.y);
+        if (pendingSelection) openInputForNew('bookmark', e.clientX, e.clientY);
+        else setSaveStatus('请将鼠标移到正文段落上再插书签', dirty);
+      },
+    });
+    addBtn('打开本文标记栏', {
+      svg: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+      onClick: function () {
+        var tPin = qs('#sh-tab-pin');
+        if (tPin) tPin.click();
+        var rail = qs('.sh-rail');
+        if (rail && window.innerWidth <= 900) rail.classList.add('open');
+      },
+    });
+    addBtn('保存到 HTML', {
+      svg: 'M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z',
+      onClick: function () {
+        if (CTX.workbench && CTX.filePath) commitAnnotationChange();
+        else saveStandaloneHtml();
+      },
+    });
+    addSep('blank');
+    addBtn('清空全部标记', {
+      svg: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',
+      onClick: function () {
+        if (!annotations.length) return;
+        if (window.confirm('确认清空本文全部 ' + annotations.length + ' 条标记与批注？')) {
+          annotations = [];
+          commitAnnotationChange();
+        }
+      },
+    }, 'danger', 'blank');
+
+    var cntLine = el('div', 'wb-ctx-cnt');
+    cntLine.setAttribute('data-ctx-cnt', '1');
+    menu.appendChild(cntLine);
+
+    document.body.appendChild(menu);
+    return menu;
+  }
+
+  function showCtxMenu(x, y, hasSelection) {
+    var menu = ensureCtxMenu();
+    qsa('[data-ctx-scope="sel"]', menu).forEach(function (n) { n.style.display = hasSelection ? '' : 'none'; });
+    qsa('[data-ctx-scope="blank"]', menu).forEach(function (n) { n.style.display = (!hasSelection && annotations.length) ? '' : 'none'; });
+    var cntEl = qs('[data-ctx-cnt]', menu);
+    if (cntEl) {
+      var bms = annotations.filter(function (a) { return a.type === 'bookmark'; }).length;
+      var cmts = annotations.filter(function (a) { return a.type === 'comment' || a.type === 'explain'; }).length;
+      var st = dirty ? ' · 未保存' : (CTX.workbench ? ' · 自动保存' : '');
+      cntEl.textContent = '标记 ' + annotations.length + ' · 书签 ' + bms + ' · 评论 ' + cmts + st;
+    }
+    menu.classList.add('open');
+    var mw = menu.offsetWidth || 186, mh = menu.offsetHeight || 260;
+    var left = x + 2;
+    if (left + mw > window.innerWidth - 10) left = Math.max(10, x - mw - 2);
+    var top = y + 2;
+    if (top + mh > window.innerHeight - 10) top = Math.max(10, y - mh - 2);
+    menu.style.left = Math.max(10, Math.min(window.innerWidth - mw - 10, left)) + 'px';
+    menu.style.top = Math.max(10, Math.min(window.innerHeight - mh - 10, top)) + 'px';
+  }
+  function hideCtxMenu() {
+    var menu = document.getElementById('wb-ctx-menu');
+    if (menu) menu.classList.remove('open');
+  }
+
+  function ensureInputPop() {
+    var box = document.getElementById('wb-input-pop');
+    if (box) return box;
+    box = el('div');
+    box.id = 'wb-input-pop';
+    box.setAttribute('data-wb-runtime', '1');
+    box.addEventListener('click', function (e) { e.stopPropagation(); });
+    document.body.appendChild(box);
+    return box;
+  }
+
+  var PRESET_TAGS = ['高风险', '待修改', '已拍板', '核心机制', '疑问'];
+
+  function renderInputPop(opts) {
+    var box = ensureInputPop();
+    box.innerHTML = '';
+    var titleMap = { bookmark: '添加页边书签', tag: '添加标签标记', comment: '添加批注评论', explain: '添加术语/代码解释', style: '编辑行内样式' };
+
+    var hd = el('div', 'wb-ip-hd');
+    hd.appendChild(el('span', '', opts.edit ? '编辑标记' : (titleMap[opts.mode] || '添加标记')));
+    var closeB = el('button', 'wb-ip-close', '×');
+    closeB.addEventListener('click', closeInputPop);
+    hd.appendChild(closeB);
+    box.appendChild(hd);
+
+    box.appendChild(el('div', 'wb-ip-quote', opts.exact || ''));
+
+    var chosenTags = (opts.tags || []).slice();
+    var chips = el('div', 'wb-ip-chips');
+    PRESET_TAGS.forEach(function (tg) {
+      var c = el('span', 'wb-ip-chip' + (chosenTags.indexOf(tg) >= 0 ? ' on' : ''), '#' + tg);
+      c.addEventListener('click', function () {
+        var idx = chosenTags.indexOf(tg);
+        if (idx >= 0) chosenTags.splice(idx, 1);
+        else chosenTags.push(tg);
+        c.classList.toggle('on', chosenTags.indexOf(tg) >= 0);
+      });
+      chips.appendChild(c);
+    });
+    box.appendChild(chips);
+
+    var customTagIn = el('input');
+    customTagIn.placeholder = '自定义标签（多个用空格或逗号分隔，可选）';
+    customTagIn.value = chosenTags.filter(function (t) { return PRESET_TAGS.indexOf(t) < 0; }).join(' ');
+    if (opts.mode === 'tag' || (opts.tags && opts.tags.length)) box.appendChild(customTagIn);
+
+    var ta = el('textarea');
+    ta.rows = 3;
+    ta.placeholder = opts.mode === 'explain' ? '输入解释说明，或点击左侧 AI 生成解释…' : (opts.mode === 'bookmark' ? '书签备注（可选，直接确认即插书签）…' : '输入评论或修改要求（⌘/Ctrl+Enter 确认）…');
+    ta.value = opts.note || '';
+    box.appendChild(ta);
+
+    var aiGeneratedFlag = !!opts.ai_generated;
+    var ft = el('div', 'wb-ip-ft');
+    if (opts.mode === 'explain') {
+      var aiBtn = el('button', 'wb-btn', 'AI 生成解释');
+      aiBtn.style.marginRight = 'auto';
+      if (!CTX.workbench) {
+        aiBtn.disabled = true;
+        aiBtn.title = '仅本机工作台可用；离线模式可手写解释，已固化解释可正常悬停查看';
+      } else {
+        aiBtn.title = '自动携带章节与前后段上下文，调用工作台本地大模型生成通俗解释';
+        aiBtn.addEventListener('click', function () {
+          aiBtn.disabled = true;
+          aiBtn.textContent = 'AI 生成中…';
+          fetch(API_BASE + '/api/pages/explain', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Workbench': '1' },
+            body: JSON.stringify({
+              text: opts.exact || '',
+              context: opts.context || '',
+              title: document.title || '',
+              file_path: CTX.filePath || '',
+            }),
+          })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (d && d.ok && d.explanation) {
+                ta.value = d.explanation;
+                aiGeneratedFlag = true;
+              } else {
+                ta.placeholder = 'AI 生成失败：' + ((d && d.error) || '请直接手写解释');
+              }
+            })
+            .catch(function () { ta.placeholder = '网络不可达，请直接手写解释'; })
+            .finally(function () { aiBtn.disabled = false; aiBtn.textContent = 'AI 生成解释'; });
+        });
+      }
+      ft.appendChild(aiBtn);
+    }
+
+    var cancelB = el('button', 'wb-btn', '取消');
+    cancelB.addEventListener('click', closeInputPop);
+    var okB = el('button', 'wb-btn wb-btn-pri', opts.edit ? '保存修改' : '确认写入');
+    function submit() {
+      var extra = (customTagIn.value || '').split(/[\s,，]+/).map(function (s) { return s.replace(/^#/, '').trim(); }).filter(Boolean);
+      var allTags = chosenTags.filter(function (t) { return PRESET_TAGS.indexOf(t) >= 0; });
+      extra.forEach(function (t) { if (allTags.indexOf(t) < 0) allTags.push(t); });
+      opts.onConfirm({ tags: allTags, note: (ta.value || '').trim(), ai_generated: aiGeneratedFlag });
+      closeInputPop();
+    }
+    okB.addEventListener('click', submit);
+    ta.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); }
+    });
+    ft.appendChild(cancelB);
+    ft.appendChild(okB);
+    box.appendChild(ft);
+
+    box.classList.add('open');
+    var bw = box.offsetWidth || 356, bh = box.offsetHeight || 220;
+    box.style.left = Math.max(12, Math.min(window.innerWidth - bw - 12, opts.x || 80)) + 'px';
+    box.style.top = Math.max(12, Math.min(window.innerHeight - bh - 12, opts.y || 80)) + 'px';
+    setTimeout(function () { ta.focus(); }, 20);
+  }
+  function closeInputPop() {
+    var box = document.getElementById('wb-input-pop');
+    if (box) box.classList.remove('open');
+    activeEditId = '';
+  }
+
+  function nearestSectionTitle(range) {
+    if (!range) return '';
+    var root = findContentRoot();
+    var hs = qsa('h1, h2, h3', root);
+    var last = '';
+    for (var i = 0; i < hs.length; i++) {
+      try {
+        if (range.comparePoint(hs[i], 0) >= 0) last = (hs[i].textContent || '').trim();
+        else break;
+      } catch (e) {}
+    }
+    return last;
+  }
+
+  function applyQuickStyle(styleOpts) {
+    if (!pendingSelection) return;
+    var sel = pendingSelection;
+    pendingSelection = null;
+    annotations.push({
+      id: genId(),
+      type: 'style',
+      color: styleOpts.color || '',
+      bold: !!styleOpts.bold,
+      underline: !!styleOpts.underline,
+      tags: [],
+      note: '',
+      section: sel.section || '',
+      selector: { exact: sel.exact, prefix: sel.prefix, suffix: sel.suffix },
+      author: 'yxw',
+      ts: nowStr(),
+    });
+    commitAnnotationChange();
+  }
+
+  function openInputForNew(mode, x, y) {
+    if (!pendingSelection) return;
+    var sel = pendingSelection;
+    activeMode = mode;
+    renderInputPop({
+      mode: mode,
+      exact: sel.exact,
+      context: sel.explainCtx || ((sel.prefix || '') + sel.exact + (sel.suffix || '')),
+      x: x, y: y,
+      onConfirm: function (res) {
+        pendingSelection = null;
+        var color = mode === 'comment' ? 'red' : (mode === 'explain' ? 'blue' : (mode === 'bookmark' ? 'amber' : ''));
+        annotations.push({
+          id: genId(),
+          type: mode,
+          color: color,
+          bold: false,
+          underline: mode === 'tag',
+          tags: res.tags || [],
+          note: res.note || '',
+          ai_generated: !!res.ai_generated,
+          section: sel.section || '',
+          selector: { exact: sel.exact, prefix: sel.prefix, suffix: sel.suffix },
+          author: 'yxw',
+          ts: nowStr(),
+        });
+        commitAnnotationChange();
+      },
+    });
+  }
+
+  function openInputForEdit(it, x, y) {
+    activeEditId = it.id;
+    renderInputPop({
+      edit: true,
+      mode: it.type || 'comment',
+      exact: (it.selector && it.selector.exact) || '',
+      context: ((it.selector && it.selector.prefix) || '') + ((it.selector && it.selector.exact) || '') + ((it.selector && it.selector.suffix) || ''),
+      tags: it.tags || [],
+      note: it.note || '',
+      ai_generated: !!it.ai_generated,
+      x: x, y: y,
+      onConfirm: function (res) {
+        it.tags = res.tags || [];
+        it.note = res.note || '';
+        it.ai_generated = !!res.ai_generated;
+        it.ts = nowStr();
+        commitAnnotationChange();
+      },
+    });
+  }
+
+  function deleteAnnotation(id) {
+    annotations = annotations.filter(function (x) { return x.id !== id; });
+    commitAnnotationChange();
+  }
+
+  // ── 双向保存（工作台原子写回 / File System Access 自动覆写 / 降级导出） ──
+  function flushHandleWrite() {
+    if (!fileHandle) return;
+    if (writingHandle) { queuedHandleWrite = true; return; }
+    writingHandle = true;
+    queuedHandleWrite = false;
+    setSaveStatus('自动写回中…', false);
+    var htmlStr = serializeCleanHtml();
+    fileHandle.createWritable()
+      .then(function (w) { return w.write(htmlStr).then(function () { return w.close(); }); })
+      .then(function () {
+        writingHandle = false; dirty = false;
+        setSaveStatus('已自动写回原文件', false);
+        if (queuedHandleWrite) flushHandleWrite();
+      })
+      .catch(function () {
+        writingHandle = false; dirty = true;
+        setSaveStatus('自动写回失败，请点右侧重试', true);
+      });
+  }
+
+  function setSaveBtnLabel(btn, txt) {
+    var spans = btn.querySelectorAll('span');
+    for (var i = 0; i < spans.length; i++) {
+      if (!spans[i].classList.contains('wb-save-dot')) { spans[i].textContent = txt; return; }
+    }
+    btn.textContent = txt;
+  }
+
+  function updateSaveBtnUi() {
+    var isWbHtml = !!(CTX.workbench && CTX.filePath && !/\.(md|markdown)$/i.test(CTX.filePath));
+    qsa('[data-wb-save-btn]').forEach(function (b) {
+      if (isWbHtml) { b.style.display = 'none'; return; }
+      b.style.display = '';
+      if (!CTX.workbench) {
+        if (fileHandle) {
+          setSaveBtnLabel(b, '自动保存已开启');
+          b.title = '已授权文件写入，后续标红/批注均自动覆写原文件';
+        } else if (window.showSaveFilePicker) {
+          setSaveBtnLabel(b, '授权自动保存');
+          b.title = '单文件首次点此选定原文件授权 1 次后，后续批注均静默覆写原 HTML';
+        } else {
+          setSaveBtnLabel(b, '导出保存 HTML');
+          b.title = '导出含批注的新 HTML 文件';
+        }
+      }
+    });
+  }
+
+  function commitAnnotationChange() {
+    syncAnnotationScriptTag();
+    renderAnnotations();
+    try { window.getSelection().removeAllRanges(); } catch (e) {}
+    if (CTX.workbench && CTX.filePath) {
+      setSaveStatus('保存中…', false);
+      fetch(API_BASE + '/api/pages/annotate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Workbench': '1' },
+        body: JSON.stringify({ file_path: CTX.filePath, items: annotations }),
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.ok) { dirty = false; setSaveStatus('已自动保存', false); notifyParentCount(); }
+          else { dirty = true; setSaveStatus('写回失败，可导出保存', true); }
+        })
+        .catch(function () { dirty = true; setSaveStatus('离线：请点保存导出', true); });
+    } else if (fileHandle) {
+      dirty = true;
+      flushHandleWrite();
+    } else {
+      dirty = true;
+      setSaveStatus(window.showSaveFilePicker ? '待授权自动保存（点右侧 1 次即可）' : '有未保存标记*', true);
+    }
+  }
+
+  function parentOrigin() {
+    if (API_BASE) return API_BASE;
+    if (window.location.origin && window.location.origin !== 'null') return window.location.origin;
+    return '*';
+  }
+  function notifyParentCount() {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'wb-annotations-updated', filePath: CTX.filePath, count: annotations.length }, parentOrigin());
+      }
+    } catch (e) {}
+  }
+  function setSaveStatus(msg, isDirty) {
+    qsa('[data-wb-save-status]').forEach(function (elx) { elx.textContent = msg; });
+    qsa('.wb-save-dot').forEach(function (dot) { dot.classList.toggle('dirty', !!isDirty); });
+  }
+
+  function serializeCleanHtml() {
+    syncAnnotationScriptTag();
+    var clone = document.documentElement.cloneNode(true);
+    qsa('[data-wb-runtime]', clone).forEach(function (n) { if (n.parentNode) n.parentNode.removeChild(n); });
+    qsa('mark[data-wb-hydrated="1"]', clone).forEach(function (mk) {
+      var p = mk.parentNode;
+      if (!p) return;
+      while (mk.firstChild) p.insertBefore(mk.firstChild, mk);
+      p.removeChild(mk); p.normalize();
+    });
+    qsa('.wb-bm-host', clone).forEach(function (h) { h.classList.remove('wb-bm-host'); });
+    var toc1 = qs('#sh-panel-toc', clone);
+    if (toc1) toc1.innerHTML = '';
+    qsa('[data-wb-pin-list]', clone).forEach(function (n) { n.innerHTML = ''; });
+    var bar = qs('#wb-progress-bar', clone);
+    if (bar) bar.style.width = '0';
+    var ctxScript = qs('#wb-runtime-ctx', clone);
+    if (ctxScript && ctxScript.parentNode) ctxScript.parentNode.removeChild(ctxScript);
+    qsa('[data-wb-save-btn]', clone).forEach(function (b) { b.style.display = ''; setSaveBtnLabel(b, '保存 HTML'); });
+    qsa('[data-wb-save-status]', clone).forEach(function (s) { s.textContent = '自包含可读'; });
+    return '<!DOCTYPE html>\n' + clone.outerHTML;
+  }
+
+  function defaultFileName() {
+    if (CTX.filePath) {
+      var bn = String(CTX.filePath).split(/[\\/]/).pop() || '';
+      if (bn) return bn.replace(/\.(md|markdown)$/i, '.html');
+    }
+    var raw = decodeURIComponent((location.pathname || '').split('/').pop() || '');
+    if (raw && /\.html?$/i.test(raw)) return raw;
+    return ((document.title || '文档').replace(/[\\/:*?"<>|]/g, '_').slice(0, 50)) + '.html';
+  }
+
+  function saveStandaloneHtml() {
+    if (window.showSaveFilePicker) {
+      if (fileHandle) { flushHandleWrite(); return; }
+      window.showSaveFilePicker({
+        suggestedName: defaultFileName(),
+        types: [{ description: 'HTML 文件', accept: { 'text/html': ['.html', '.htm'] } }],
+      })
+        .then(function (handle) { fileHandle = handle; updateSaveBtnUi(); flushHandleWrite(); })
+        .catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          triggerDownloadSave(serializeCleanHtml());
+        });
+      return;
+    }
+    triggerDownloadSave(serializeCleanHtml());
+  }
+
+  function triggerDownloadSave(htmlStr) {
+    var blob = new Blob([htmlStr], { type: 'text/html;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = defaultFileName();
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 300);
+    dirty = false;
+    setSaveStatus('已导出保存', false);
+  }
+
+  function copyReviewPrompt() {
+    if (!annotations.length) return;
+    var lines = ['请按以下审稿批注修改文档《' + (document.title || '未命名') + '》：', ''];
+    annotations.forEach(function (it, idx) {
+      var tm = typeMeta(it).label;
+      var tg = (it.tags && it.tags.length) ? ' [' + it.tags.map(function (t) { return '#' + t; }).join(' ') + ']' : '';
+      var sec = it.section ? '（' + it.section + '）' : '';
+      var exact = (it.selector && it.selector.exact) ? it.selector.exact.slice(0, 120) : '';
+      lines.push((idx + 1) + '. 【' + tm + '】' + tg + sec);
+      if (exact) lines.push('   原文：「' + exact + '」');
+      if (it.note) lines.push('   意见：' + it.note);
+    });
+    copyTextToClipboard(
+      lines.join('\n'),
+      function () { setSaveStatus('改稿指令已复制', dirty); },
+      function () { setSaveStatus('复制失败，请手动复制', dirty); }
+    );
+  }
+
+  // ── 侧栏目录 & 本文标记（含筛选、折叠与朗读） ──
+  function collectHeadings() {
+    var root = findContentRoot();
+    var hs = qsa('h2, h3', root);
+    if (!hs.length) hs = qsa('h1, h2, h3', root);
+    var out = [];
+    hs.forEach(function (h, i) {
+      var txt = (h.textContent || '').trim();
+      if (!txt) return;
+      if (!h.id) h.id = 'wb-sec-' + (i + 1);
+      out.push({ id: h.id, text: txt, lv: h.tagName === 'H3' ? 2 : 1, el: h });
+    });
+    return out;
+  }
+
+  function renderPinList(unmatched) {
+    var filterWrap = qs('.wb-pin-filter');
+    if (filterWrap) filterWrap.hidden = annotations.length < 2;
+    var kw = (pinFilterKw || '').trim().toLowerCase();
+    var shown = kw ? annotations.filter(function (it) {
+      var hay = ((it.note || '') + ' ' + ((it.selector && it.selector.exact) || '') + ' ' + (it.tags || []).join(' ')).toLowerCase();
+      return hay.indexOf(kw) >= 0;
+    }) : annotations;
+
+    qsa('[data-wb-pin-list]').forEach(function (box) {
+      box.innerHTML = '';
+      if (!annotations.length) {
+        box.appendChild(el('div', 'wb-pin-empty', '选中文字右键可标色/评论/AI 解释；空白处右键可直接插书签'));
+        return;
+      }
+      if (!shown.length) {
+        box.appendChild(el('div', 'wb-pin-empty', '无匹配标记（0 / ' + annotations.length + '）'));
+        return;
+      }
+      shown.forEach(function (it) {
+        var item = el('div', 'wb-pin-item');
+        var meta = el('div', 'wb-pin-meta');
+        var dot = el('span', 'wb-pin-dot');
+        dot.style.background = it.type === 'comment' || it.color === 'red' ? '#A32D2D'
+          : (it.type === 'bookmark' || it.color === 'amber' || it.color === 'yellow' ? '#9C6110'
+            : (it.color === 'teal' ? '#0B6B54' : (it.type === 'tag' ? '#5346B0' : '#1B5FA8')));
+        meta.appendChild(dot);
+        var lbl = typeMeta(it).label;
+        if (it.tags && it.tags.length) lbl += ' · #' + it.tags[0];
+        if (unmatched && unmatched[it.id]) lbl += ' (原文已变)';
+        meta.appendChild(el('span', '', lbl));
+        item.appendChild(meta);
+
+        var bodyText = it.note || (it.selector && it.selector.exact) || '(无文本)';
+        var txt = el('div', 'wb-pin-txt', bodyText);
+        item.appendChild(txt);
+
+        var ops = el('div', 'wb-pin-ops');
+        var term = (it.selector && it.selector.exact) ? it.selector.exact.trim() : '';
+        if ('speechSynthesis' in window && term && term.length <= 60) {
+          var spk = el('button', 'wb-pin-op spk', '朗读');
+          spk.addEventListener('click', function (ev) { ev.stopPropagation(); speakTerm(term); });
+          ops.appendChild(spk);
+        }
+        if (bodyText.length > 42) {
+          var exp = el('button', 'wb-pin-op', '展开');
+          exp.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            var isOpen = item.classList.toggle('open');
+            exp.textContent = isOpen ? '收起' : '展开';
+          });
+          ops.appendChild(exp);
+        }
+        var del = el('button', 'wb-pin-op', '删除');
+        del.addEventListener('click', function (ev) { ev.stopPropagation(); deleteAnnotation(it.id); });
+        ops.appendChild(del);
+        item.appendChild(ops);
+
+        item.addEventListener('click', function () {
+          var anchor = qs('.wb-margin-bookmark[data-wb-ann-id="' + it.id + '"]') || qs('mark[data-wb-ann-id="' + it.id + '"]');
+          if (anchor) {
+            anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            anchor.classList.add('wb-flash-ring');
+            setTimeout(function () { anchor.classList.remove('wb-flash-ring'); }, 1400);
+            setTimeout(function () { showHoverPopForId(it.id, anchor); }, 280);
+          }
+        });
+        box.appendChild(item);
+      });
+    });
+  }
+
+  function updatePinCounts() {
+    qsa('[data-wb-pin-count]').forEach(function (s) { s.textContent = String(annotations.length); });
+  }
+
+  // ── 顶部阅读进度条 + 续读进度记忆浮条 ──
+  function initProgressAndResume(headings) {
+    var bar = document.getElementById('wb-progress-bar');
+    var saveTimer = null;
+
+    function currentHeadingLabel() {
+      var cur = '';
+      for (var i = 0; i < headings.length; i++) {
+        if (headings[i].el.getBoundingClientRect().top <= window.innerHeight * 0.35) {
+          cur = headings[i].text;
+        }
+      }
+      return cur;
+    }
+
+    function updateScroll() {
+      var h = document.documentElement;
+      var max = h.scrollHeight - h.clientHeight;
+      var y = h.scrollTop || document.body.scrollTop || 0;
+      var p = max > 0 ? Math.max(0, Math.min(1, y / max)) : 0;
+      if (bar) bar.style.width = (p * 100).toFixed(2) + '%';
+      if (saveTimer) return;
+      saveTimer = setTimeout(function () {
+        saveTimer = null;
+        if (max <= 200 || y <= 0) return;
+        try {
+          localStorage.setItem(RPOS_KEY, JSON.stringify({ r: +p.toFixed(4), label: currentHeadingLabel().slice(0, 20) }));
+        } catch (e) {}
+      }, 600);
+    }
+    window.addEventListener('scroll', function () { requestAnimationFrame(updateScroll); }, { passive: true });
+    updateScroll();
+
+    // 续读恢复浮条
+    try {
+      var saved = JSON.parse(localStorage.getItem(RPOS_KEY) || 'null');
+      if (saved && saved.r >= 0.04 && saved.r <= 0.96) {
+        var resBar = el('div');
+        resBar.id = 'wb-resume-bar';
+        resBar.setAttribute('data-wb-runtime', '1');
+        var pct = Math.round(saved.r * 100);
+        var info = el('span');
+        info.innerHTML = '上次看到 <b>' + pct + '%</b>' + (saved.label ? ' · ' + saved.label.replace(/</g, '&lt;') : '');
+        var goBtn = el('button', 'wb-res-go', '继续阅读');
+        var xBtn = el('button', 'wb-res-x', '×');
+        xBtn.title = '关闭';
+        function hideRes() { resBar.classList.remove('open'); }
+        goBtn.addEventListener('click', function () {
+          var h = document.documentElement;
+          window.scrollTo({ top: saved.r * (h.scrollHeight - h.clientHeight), behavior: 'smooth' });
+          hideRes();
+        });
+        xBtn.addEventListener('click', hideRes);
+        resBar.appendChild(info);
+        resBar.appendChild(goBtn);
+        resBar.appendChild(xBtn);
+        document.body.appendChild(resBar);
+        setTimeout(function () { resBar.classList.add('open'); }, 350);
+        setTimeout(hideRes, 15000);
+      }
+    } catch (e) {}
+  }
+
+  function setupShell() {
+    var headings = collectHeadings();
+    var rail = qs('.sh-rail');
+    if (rail) {
+      var tocPanel = qs('#sh-panel-toc', rail);
+      if (tocPanel) {
+        tocPanel.innerHTML = '';
+        headings.forEach(function (h) {
+          var a = el('a', 'sh-toc-link' + (h.lv === 2 ? ' lv2' : ''), h.text);
+          a.href = '#' + h.id;
+          a.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            h.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          });
+          tocPanel.appendChild(a);
+        });
+      }
+      qsa('[data-wb-toc-count]').forEach(function (s) { s.textContent = String(headings.length); });
+      var tToc = qs('#sh-tab-toc', rail), tPin = qs('#sh-tab-pin', rail);
+      var pToc = qs('#sh-panel-toc', rail), pPin = qs('#sh-panel-pin', rail);
+      if (tToc && tPin && pToc && pPin) {
+        tToc.addEventListener('click', function () {
+          tToc.classList.add('on'); tPin.classList.remove('on');
+          pToc.style.display = 'block'; pPin.style.display = 'none';
+        });
+        tPin.addEventListener('click', function () {
+          tPin.classList.add('on'); tToc.classList.remove('on');
+          pPin.style.display = 'block'; pToc.style.display = 'none';
+        });
+      }
+      var searchIn = qs('[data-wb-pin-search]', rail);
+      if (searchIn) {
+        searchIn.addEventListener('input', function () { pinFilterKw = searchIn.value || ''; renderPinList({}); });
+      }
+      if (headings.length) {
+        function tickToc() {
+          var cur = headings[0].id;
+          for (var i = 0; i < headings.length; i++) {
+            if (headings[i].el.getBoundingClientRect().top <= 120) cur = headings[i].id;
+          }
+          qsa('.sh-toc-link', rail).forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + cur); });
+        }
+        window.addEventListener('scroll', function () { requestAnimationFrame(tickToc); }, { passive: true });
+        tickToc();
+      }
+      qsa('[data-wb-theme-btn]').forEach(function (b) {
+        b.addEventListener('click', function () { applyTheme(b.getAttribute('data-wb-theme-btn')); });
+      });
+      qsa('[data-wb-save-btn]').forEach(function (b) { b.addEventListener('click', saveStandaloneHtml); });
+      qsa('[data-wb-prompt-btn]').forEach(function (b) { b.addEventListener('click', copyReviewPrompt); });
+    }
+    initProgressAndResume(headings);
+  }
+
+  // ── 全局事件监听 ──
+  function captureSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    var range = sel.getRangeAt(0);
+    var root = findIndexRoot();
+    if (!root || !root.contains(range.commonAncestorContainer)) return null;
+    if (isSkippedNode(range.startContainer) && isSkippedNode(range.endContainer)) return null;
+    var info = rangeToOffsets(root, range);
+    if (!info) return null;
+    info.section = nearestSectionTitle(range);
+    info.explainCtx = captureExplainContext(range, info);
+    return { info: info, rect: range.getBoundingClientRect() };
+  }
+
+  function nearRect(r, x, y, pad) {
+    if (!r) return false;
+    var p = pad || 24;
+    return x >= r.left - p && x <= r.right + p && y >= r.top - p && y <= r.bottom + p;
+  }
+
+  function init() {
+    initTheme();
+    annotations = loadAnnotations();
+    setupShell();
+    renderAnnotations();
+
+    document.addEventListener('mouseover', function (e) {
+      var tgt = e.target && e.target.closest ? e.target.closest('[data-wb-ann-id]') : null;
+      if (!tgt) return;
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      var id = tgt.getAttribute('data-wb-ann-id');
+      if (id && id !== currentHoverId) showHoverPopForId(id, tgt);
+    });
+    document.addEventListener('mouseout', function (e) {
+      var tgt = e.target && e.target.closest ? e.target.closest('[data-wb-ann-id]') : null;
+      if (!tgt) return;
+      var rel = e.relatedTarget;
+      if (rel && (tgt.contains(rel) || (document.getElementById('wb-hover-pop') && document.getElementById('wb-hover-pop').contains(rel)))) return;
+      scheduleHidePop();
+    });
+
+    // 右键智能菜单：有选区弹出全套批注项；正文空白处右键弹出插书签/打开标记/保存/清空
+    document.addEventListener('contextmenu', function (e) {
+      if (e.target && e.target.closest && e.target.closest('[data-wb-runtime], .sh-rail, .sh-top-actions, input, textarea, button, a')) return;
+      lastCtxPoint = { x: e.clientX, y: e.clientY };
+      var cap = captureSelection();
+      var info = cap ? cap.info : null;
+      if (!info && lastSelection && (Date.now() - lastSelection.ts < 3000) && nearRect(lastSelection.rect, e.clientX, e.clientY, 36)) {
+        info = lastSelection.info;
+      }
+      e.preventDefault();
+      pendingSelection = info;
+      showCtxMenu(e.clientX, e.clientY, !!info);
+    });
+
+    document.addEventListener('mouseup', function (e) {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('[data-wb-runtime]')) return;
+      setTimeout(function () {
+        var cap = captureSelection();
+        if (!cap) { lastSelection = null; hideCtxMenu(); return; }
+        lastSelection = { info: cap.info, rect: cap.rect, ts: Date.now() };
+      }, 20);
+    });
+
+    document.addEventListener('mousedown', function (e) {
+      if (e.button === 2) return;
+      if (e.target && e.target.closest && e.target.closest('#wb-ctx-menu, #wb-input-pop, #wb-hover-pop')) return;
+      hideCtxMenu();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      var ip = document.getElementById('wb-input-pop');
+      var cm = document.getElementById('wb-ctx-menu');
+      if (ip && ip.classList.contains('open')) { closeInputPop(); return; }
+      if (cm && cm.classList.contains('open')) { hideCtxMenu(); return; }
+      if (CTX.workbench && window.parent && window.parent !== window) {
+        try { window.parent.postMessage({ type: 'wb-reader-escape' }, parentOrigin()); } catch (err) {}
+      }
+    });
+
+    window.addEventListener('beforeunload', function (e) {
+      if (!CTX.workbench && dirty) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    updateSaveBtnUi();
+    setSaveStatus(
+      CTX.workbench ? '自动保存已开启' : (window.showSaveFilePicker ? '单文件 · 授权 1 次即自动保存' : '单文件离线可读'),
+      false
+    );
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>

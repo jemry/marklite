@@ -1,5 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core';
 import type { Editor } from '@tiptap/core';
+import type { Node as PMNode } from '@tiptap/pm/model';
 
 export type AnnotationStyle =
   | 'red'
@@ -64,9 +65,15 @@ export function extractAnnotationsFromMarkdown(raw: string): {
   if (!m) return { cleanMarkdown: raw, items: [] };
   try {
     const parsed = JSON.parse(m[1]);
-    const items: AnnotationItem[] = Array.isArray(parsed.items) ? parsed.items : [];
+    const items: AnnotationItem[] = Array.isArray(parsed.items)
+      ? parsed.items.filter(
+          (it: unknown): it is AnnotationItem =>
+            Boolean(it && typeof it === 'object' && typeof (it as AnnotationItem).id === 'string' && typeof (it as AnnotationItem).quote === 'string')
+        )
+      : [];
+    const prefix = raw.slice(0, m.index).replace(/\s+$/, '');
     return {
-      cleanMarkdown: raw.slice(0, m.index).replace(/\s+$/, '') + '\n',
+      cleanMarkdown: prefix ? prefix + '\n' : '',
       items
     };
   } catch {
@@ -75,13 +82,106 @@ export function extractAnnotationsFromMarkdown(raw: string): {
 }
 
 /**
+ * Escape `<` and `>` inside JSON string payload using standard RFC 8259 Unicode escapes.
+ * In valid JSON, `<` and `>` can only appear inside string literals, so replacing them
+ * with `\u003c` and `\u003e` keeps the payload 100% valid JSON while guaranteeing
+ * `-->` or `<!--` can NEVER prematurely close the surrounding HTML comment!
+ */
+export function encodeSafeJsonForHtmlComment(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
+}
+
+/**
  * Append hidden HTML comment block at bottom of Markdown file (invisible in GitHub/Typora).
  */
 export function serializeAnnotationsToMarkdown(cleanMarkdown: string, items: AnnotationItem[]): string {
   const base = cleanMarkdown.replace(ANN_REGEX, '').replace(/\s+$/, '');
-  if (!items.length) return base + '\n';
-  const payload = JSON.stringify({ version: 1, items });
+  if (!items.length) return base ? base + '\n' : '';
+  const payload = encodeSafeJsonForHtmlComment({ version: 1, items });
   return `${base}\n\n<!-- marklite-annotations: ${payload} -->\n`;
+}
+
+/**
+ * Build a flattened text index of the ProseMirror document so quotes that span across
+ * inline marks (e.g. **bold**, `code`, *italic*) or multiple blocks/cells can be located accurately.
+ */
+export function findQuoteRangeInDoc(
+  doc: PMNode,
+  quote: string
+): { from: number; to: number } | null {
+  const needle = quote.trim();
+  if (!needle) return null;
+
+  const chars: string[] = [];
+  const positions: number[] = [];
+  let lastBlockEnd = -1;
+
+  doc.descendants((node, pos) => {
+    if (node.isTextblock || node.type.name === 'codeBlock') {
+      if (chars.length > 0 && chars[chars.length - 1] !== ' ' && lastBlockEnd !== pos) {
+        chars.push(' ');
+        positions.push(pos);
+      }
+      lastBlockEnd = pos + node.nodeSize;
+      return true;
+    }
+    if (node.isText && node.text) {
+      for (let i = 0; i < node.text.length; i++) {
+        chars.push(node.text[i]);
+        positions.push(pos + i);
+      }
+    }
+    return true;
+  });
+
+  const fullText = chars.join('');
+  const directIdx = fullText.indexOf(needle);
+  if (directIdx >= 0) {
+    const startPos = positions[directIdx];
+    const endPos = positions[directIdx + needle.length - 1] + 1;
+    return { from: startPos, to: endPos };
+  }
+
+  // Fallback: whitespace-normalized match for multi-line / table cell selections
+  const normChars: string[] = [];
+  const normStartIdx: number[] = [];
+  const normEndIdx: number[] = [];
+  let prevWasSpace = false;
+
+  for (let i = 0; i < chars.length; i++) {
+    const isSpace = /\s/.test(chars[i]);
+    if (isSpace) {
+      if (!prevWasSpace && normChars.length > 0) {
+        normChars.push(' ');
+        normStartIdx.push(i);
+        normEndIdx.push(i);
+      } else if (prevWasSpace && normEndIdx.length > 0) {
+        normEndIdx[normEndIdx.length - 1] = i;
+      }
+      prevWasSpace = true;
+    } else {
+      normChars.push(chars[i]);
+      normStartIdx.push(i);
+      normEndIdx.push(i);
+      prevWasSpace = false;
+    }
+  }
+
+  const normNeedle = needle.replace(/\s+/g, ' ');
+  const normHaystack = normChars.join('');
+  const normIdx = normHaystack.indexOf(normNeedle);
+  if (normIdx >= 0) {
+    const firstRaw = normStartIdx[normIdx];
+    const lastRaw = normEndIdx[normIdx + normNeedle.length - 1];
+    return {
+      from: positions[firstRaw],
+      to: positions[lastRaw] + 1
+    };
+  }
+
+  return null;
 }
 
 /**
@@ -96,22 +196,69 @@ export function restoreAnnotationsInEditor(editor: Editor, items: AnnotationItem
 
   for (const item of items) {
     if (!item.quote) continue;
-    let found = false;
-    doc.descendants((node, pos) => {
-      if (found || !node.isText || !node.text) return;
-      const idx = node.text.indexOf(item.quote);
-      if (idx >= 0) {
-        const from = pos + idx;
-        const to = from + item.quote.length;
-        tr.addMark(from, to, markType.create({ annId: item.id, annStyle: item.style }));
-        found = true;
-      }
-    });
+    const range = findQuoteRangeInDoc(doc, item.quote);
+    if (range && range.to > range.from) {
+      tr.addMark(range.from, range.to, markType.create({ annId: item.id, annStyle: item.style }));
+    }
   }
   if (tr.docChanged) {
     tr.setMeta('addToHistory', false);
     editor.view.dispatch(tr);
   }
+}
+
+/**
+ * Accurately remove all annotation marks with a specific `annId` across the entire document.
+ */
+export function removeAnnotationMarkById(editor: Editor, annId: string): void {
+  const { doc } = editor.state;
+  const tr = editor.state.tr;
+  doc.descendants((node, pos) => {
+    if (!node.isText) return;
+    for (const mark of node.marks) {
+      if (mark.type.name === 'annotation' && mark.attrs.annId === annId) {
+        tr.removeMark(pos, pos + node.nodeSize, mark);
+      }
+    }
+  });
+  if (tr.docChanged) {
+    editor.view.dispatch(tr);
+  }
+}
+
+/**
+ * Collect and unset all annotation marks overlapping the current selection, returning removed IDs.
+ */
+export function clearAnnotationsInSelection(editor: Editor): string[] {
+  const { from, to } = editor.state.selection;
+  if (from === to) return [];
+  const removedIds = new Set<string>();
+  const tr = editor.state.tr;
+
+  editor.state.doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isText) return;
+    for (const mark of node.marks) {
+      if (mark.type.name === 'annotation' && mark.attrs.annId) {
+        removedIds.add(String(mark.attrs.annId));
+        tr.removeMark(pos, pos + node.nodeSize, mark);
+      }
+    }
+  });
+
+  if (removedIds.size > 0) {
+    // Also clean the remainder of any partially selected mark sharing those IDs
+    editor.state.doc.descendants((node, pos) => {
+      if (!node.isText) return;
+      for (const mark of node.marks) {
+        if (mark.type.name === 'annotation' && removedIds.has(String(mark.attrs.annId))) {
+          tr.removeMark(pos, pos + node.nodeSize, mark);
+        }
+      }
+    });
+    editor.view.dispatch(tr);
+  }
+
+  return Array.from(removedIds);
 }
 
 export function styleColorHex(style: AnnotationStyle): string {

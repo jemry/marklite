@@ -1,0 +1,509 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function seedVirtualWorkspace(page: Page) {
+  await page.addInitScript(() => {
+    // Skip sandboxed preview iframes (which intentionally lack allow-same-origin)
+    if (window !== window.top) return;
+    // Only seed once per test session unless already seeded
+    if (sessionStorage.getItem('__e2e_seeded')) return;
+    sessionStorage.setItem('__e2e_seeded', '1');
+
+    const vfs: Record<string, string> = {
+      '/workspace/alpha.md': [
+        '---',
+        'title: Alpha 架构说明',
+        'owner: yxw',
+        '---',
+        '',
+        '# Alpha 核心设计',
+        '',
+        '本模块实现了 **零污染** 批注与 `毫秒级` 多标签切换。',
+        ''
+      ].join('\n'),
+      '/workspace/metrics.json': '{"service":"marklite","qps":12800,"ok":true}',
+      '/workspace/helper.js': 'export function sum(a, b) {\n  return a + b;\n}\n',
+      '/workspace/server.txt': '2026-12-15 12:00:00 INFO Server started on port 8080\n2026-12-15 12:01:00 WARN High latency spike\n',
+      '/workspace/report.html': '<!doctype html><html><body><h1>Interactive HTML Report</h1><script>try { window.parent.__bridge_leaked = 1; } catch (e) {}</script></body></html>'
+    };
+    localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+
+    const cfg = {
+      theme: 'github',
+      annotationStorage: 'inline_comment',
+      activeModelId: 'mock',
+      wordWrap: true,
+      providers: [
+        {
+          id: 'mock',
+          name: 'Mock-AI-Engine',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          apiKey: 'mock-test-key',
+          model: 'mock-v1'
+        }
+      ],
+      presets: [
+        {
+          id: 'data-summary',
+          name: '📊 总结选中数据',
+          modelId: 'mock',
+          scope: 'selection',
+          outputMode: 'insert_below',
+          systemPrompt: '总结选中数据并输出 Markdown 表格'
+        }
+      ]
+    };
+    localStorage.setItem('marklite_config', JSON.stringify(cfg));
+  });
+}
+
+test.describe('MarkLite End-to-End UI Suite', () => {
+  test('1. Multi-tab lifecycle (MD + JSON + TXT), deduplication, HTML rejection & session restore on reload', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Initial welcome tab is present
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+
+    // Open alpha.md -> replaces untouched welcome tab cleanly
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await expect(page.locator('.ml-fm-card')).toBeVisible();
+
+    // Open metrics.json & server.txt -> opens 2nd and 3rd tabs
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/metrics.json' }));
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/server.txt' }));
+    await expect(page.locator('.ml-tab-item')).toHaveCount(3);
+    await expect(page.locator('#sb-tabs-count')).toHaveText('3 个标签');
+    await expect(page.locator('#doc-title')).toHaveText('server.txt');
+
+    // Re-opening alpha.md activates existing tab instead of opening a duplicate 4th tab
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('.ml-tab-item')).toHaveCount(3);
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    // Opening report.html opens a sandboxed HTML preview tab (isolated from parent window!)
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/report.html' }));
+    await expect(page.locator('.ml-tab-item')).toHaveCount(4);
+    await expect(page.locator('#ml-html-workspace')).toBeVisible();
+    await expect(page.locator('#ml-format-pill')).toHaveText('HTML');
+    const leaked = await page.evaluate(() => (window as unknown as { __bridge_leaked?: number }).__bridge_leaked);
+    expect(leaked).toBeUndefined();
+
+    // Toggle HTML source view and back
+    await page.click('#btn-html-preview-toggle');
+    await expect(page.locator('#ml-code-workspace')).toBeVisible();
+    await page.click('#btn-html-preview-toggle');
+    await expect(page.locator('#ml-html-workspace')).toBeVisible();
+    await page.waitForTimeout(160);
+
+    // Create a 5th unsaved draft tab via dropdown menu (+ ▾ -> TXT)
+    await page.click('#btn-tab-add-menu');
+    await expect(page.locator('#ml-new-tab-pop')).toBeVisible();
+    await page.click('#ml-new-tab-pop [data-new-fmt="text"]');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(5);
+    await page.fill('#ml-code-editor', '临时未保存草稿笔记内容 12345');
+
+    // Wait for 450ms session auto-persist debounce, then reload page
+    await page.waitForTimeout(550);
+    await page.reload();
+
+    // Verify full session & unsaved draft survived reload!
+    await expect(page.locator('.ml-tab-item')).toHaveCount(5);
+    await expect(page.locator('#ml-code-editor')).toHaveValue('临时未保存草稿笔记内容 12345');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('2. Right-click comment with XSS + HTML comment terminator (-->) is immune to XSS and saves losslessly', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+
+    // Select text spanning bold & inline code inside TipTap editor
+    await page.evaluate(() => {
+      const pm = document.querySelector('.ProseMirror') as HTMLElement;
+      pm.focus();
+      const range = document.createRange();
+      const p = pm.querySelector('p')!;
+      range.selectNodeContents(p);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    await page.waitForTimeout(80);
+
+    // Right-click on editor -> click "💬 添加评论"
+    await page.locator('#ml-editor-mount').click({ button: 'right' });
+    await expect(page.locator('#ml-ctx-menu')).toBeVisible();
+    await page.click('#ml-ctx-menu [data-ann="comment"]');
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+
+    const maliciousComment = `链路 A --> B <!-- C --> <img src=x onerror="window.__xss=1"><script>window.__xss=2</script>`;
+    await page.fill('#ml-comp-input', maliciousComment);
+    await page.click('#ml-comp-save');
+
+    // Switch sidebar to Marks tab and verify card renders literal text with zero XSS execution
+    await page.click('[data-side-tab="marks"]');
+    await expect(page.locator('#marks-count')).toHaveText('1');
+    await expect(page.locator('#marks-list .ml-mark-note')).toHaveText(maliciousComment);
+
+    // Hover over inline mark to trigger popover and verify zero XSS execution there too
+    await page.locator('#ml-editor-mount mark.ml-ann').first().hover();
+    await expect(page.locator('#ml-ann-pop')).toBeVisible();
+    await expect(page.locator('#ml-ann-pop')).toContainText('链路 A --> B');
+
+    const xssFlag = await page.evaluate(() => (window as unknown as { __xss?: number }).__xss);
+    expect(xssFlag).toBeUndefined();
+
+    // Trigger Cmd+S save and verify disk Markdown has safely escaped `\u003e` inside trailing comment
+    await page.keyboard.press('Meta+s');
+    const savedMd = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/alpha.md'] as string;
+    });
+    expect(savedMd).toContain('<!-- marklite-annotations:');
+    const footer = savedMd.slice(savedMd.lastIndexOf('<!-- marklite-annotations:'));
+    expect((footer.match(/-->/g) || []).length).toBe(1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('3. Right-click AI Explain & AI Summary render real rich Markdown tables below selection', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+
+    // Select paragraph in editor
+    await page.evaluate(() => {
+      const p = document.querySelector('.ProseMirror p')!;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    await page.waitForTimeout(60);
+
+    // 1) Trigger AI Explain via right-click
+    await page.locator('#ml-editor-mount').click({ button: 'right' });
+    await page.click('#ml-ctx-menu [data-ann="explain"]');
+    await page.click('[data-side-tab="marks"]');
+    await expect(page.locator('#marks-list .ml-mark-note')).toContainText('【AI 解释】', { timeout: 5000 });
+
+    // 2) Re-select and trigger AI Summary preset ("📊 总结选中数据")
+    await page.evaluate(() => {
+      const p = document.querySelector('.ProseMirror p')!;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    await page.waitForTimeout(60);
+    await page.locator('#ml-editor-mount').click({ button: 'right' });
+    await page.click('#ctx-ai-presets [data-run-preset="data-summary"]');
+
+    await expect(page.locator('#ml-diff-card')).toBeVisible();
+    await expect(page.locator('#diff-title')).toContainText('已完成', { timeout: 5000 });
+
+    // Click "插入下方" and verify TipTap rendered an actual HTML <table> and <h3>!
+    await page.click('#btn-diff-insert');
+    await expect(page.locator('#ml-editor-mount h3')).toContainText('核心总结结论');
+    await expect(page.locator('#ml-editor-mount table')).toBeVisible();
+    await expect(page.locator('#ml-editor-mount table')).toContainText('85%');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('4. JSON & TXT editable mode: live syntax validation, formatting, highlight preview & zero-pollution sidecar annotations', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/metrics.json' }));
+
+    await expect(page.locator('#ml-code-workspace')).toBeVisible();
+    await expect(page.locator('#ml-format-pill')).toHaveText('JSON');
+    await expect(page.locator('#ml-json-status')).toContainText('JSON 有效');
+    await expect(page.locator('#sb-ann-mode')).toContainText('外部侧存（零污染锁定）');
+
+    // Break JSON syntax intentionally -> status bar immediately warns with error
+    await page.fill('#ml-code-editor', '{"service": "marklite", "qps": }');
+    await expect(page.locator('#ml-json-status')).toContainText('语法错误');
+
+    // Fix JSON and click "✨ 格式化"
+    await page.fill('#ml-code-editor', '{"service":"marklite","qps":12800,"ok":true}');
+    await expect(page.locator('#ml-json-status')).toContainText('JSON 有效');
+    await page.click('#btn-json-format');
+    const formattedVal = await page.inputValue('#ml-code-editor');
+    expect(formattedVal).toContain('\n  "qps": 12800,\n');
+
+    // Toggle syntax highlight preview and back
+    await page.click('#btn-code-highlight-toggle');
+    await expect(page.locator('#ml-code-preview')).toBeVisible();
+    await page.click('#btn-code-highlight-toggle');
+    await expect(page.locator('#ml-code-editor')).toBeVisible();
+
+    // Select `"qps": 12800` inside JSON codeEditor -> verify live selection word counter & copy buttons!
+    await expect(page.locator('#btn-code-copy')).toBeVisible();
+    await page.evaluate(() => {
+      const ta = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+      const idx = ta.value.indexOf('"qps": 12800');
+      ta.focus();
+      ta.setSelectionRange(idx, idx + 12);
+      ta.dispatchEvent(new Event('select'));
+    });
+    await expect(page.locator('#sb-words')).toBeVisible();
+    await expect(page.locator('#sb-words')).toContainText('已选 11 /');
+
+    await page.locator('#ml-code-workspace').click({ button: 'right' });
+    // Context menu shows live selection copy item + hides rich color swatches in JSON mode
+    await expect(page.locator('#ctx-copy-selection')).toContainText('复制选中（11 字）');
+    await expect(page.locator('#ctx-rich-swatch-group')).toBeHidden();
+    await page.click('#ml-ctx-menu [data-ann="comment"]');
+    await page.fill('#ml-comp-input', '压测峰值 QPS 达标');
+    await page.click('#ml-comp-save');
+
+    // Save JSON file and verify raw disk file is 100% pure valid JSON without HTML comments!
+    await page.keyboard.press('Meta+s');
+    const savedJson = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/metrics.json'] as string;
+    });
+    expect(savedJson).not.toContain('marklite-annotations');
+    expect(JSON.parse(savedJson)).toEqual({ service: 'marklite', qps: 12800, ok: true });
+
+    // Sidecar holds the annotation cleanly
+    const sidecarCount = await page.evaluate(() => {
+      const raw = localStorage.getItem('marklite_sidecar_/workspace/metrics.json');
+      return raw ? JSON.parse(raw).items.length : 0;
+    });
+    expect(sidecarCount).toBe(1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('5. Source mode round-trip preserves YAML Frontmatter + Find & Replace works cleanly', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+
+    await expect(page.locator('.ml-fm-card')).toContainText('Alpha 架构说明');
+
+    // Switch to Markdown Source mode, append a section, and switch back
+    await page.click('#btn-source');
+    await expect(page.locator('#ml-source-editor')).toBeVisible();
+    const curSrc = await page.inputValue('#ml-source-editor');
+    expect(curSrc).toContain('title: Alpha 架构说明');
+    await page.fill('#ml-source-editor', `${curSrc}\n## 新增章节\n\n支持快速检索关键词 target_word。\n`);
+    await page.click('#btn-source');
+
+    await expect(page.locator('.ml-fm-card')).toContainText('Alpha 架构说明');
+    await expect(page.locator('#ml-editor-mount h2')).toContainText('新增章节');
+
+    // Open Find & Replace bar and replace `target_word` -> `已替换关键词`
+    await page.click('#btn-search');
+    await expect(page.locator('#ml-find-bar')).toBeVisible();
+    await page.fill('#find-input', 'target_word');
+    await expect(page.locator('#find-stat')).toHaveText('1/1');
+    await page.fill('#replace-input', '已替换关键词');
+    await page.click('#btn-replace-all');
+
+    await expect(page.locator('#ml-editor-mount')).toContainText('已替换关键词');
+    // Frontmatter is still intact after replace!
+    await expect(page.locator('.ml-fm-card')).toContainText('Alpha 架构说明');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('6. Bottom-left live selection count, Version History LCS diff & lossless rollback, and zero-pollution image drop/paste', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+
+    await expect(page.locator('#ml-editor-mount h1')).toContainText('Alpha 核心设计');
+
+    // 1. Select text in Markdown WYSIWYG -> verify unified bottom-left #sb-words displays "已选 X / Y 字"
+    await page.evaluate(() => {
+      const h1 = document.querySelector('#ml-editor-mount h1')!;
+      const range = document.createRange();
+      range.selectNodeContents(h1);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await expect(page.locator('#sb-words')).toContainText('已选 9 /');
+
+    // Clear selection & edit content -> triggers automatic `打开时基线` baseline snapshot!
+    await page.click('#ml-editor-mount p');
+    await page.keyboard.type(' 追加第一版补充说明。');
+    await expect(page.locator('#history-count-badge')).toHaveText('1');
+
+    // 2. Open Version History modal -> save a pinned milestone -> verify badge & list
+    await page.click('#btn-history');
+    await expect(page.locator('#ml-history-modal')).toBeVisible();
+    await expect(page.locator('#history-list')).toContainText('打开时基线');
+
+    await page.fill('#history-note-input', '定稿里程碑 v1');
+    await page.click('#btn-save-milestone');
+    await expect(page.locator('#history-list')).toContainText('定稿里程碑 v1');
+    await expect(page.locator('#history-count-badge')).toHaveText('2');
+    await page.click('#btn-close-history');
+
+    // Overwrite document via Source mode with accidental deletion
+    await page.click('#btn-source');
+    await page.fill('#ml-source-editor', '# 误删后的残缺内容\n\n不小心删掉了核心段落。\n');
+    await page.click('#btn-source');
+    await expect(page.locator('#ml-editor-mount h1')).toContainText('误删后的残缺内容');
+
+    // Reopen Version History -> click milestone -> verify red/green Diff rows -> lossless restore
+    await page.click('#btn-history');
+    const milestoneItem = page.locator('#history-list .ml-hist-item', { hasText: '定稿里程碑 v1' });
+    await milestoneItem.click();
+    await expect(page.locator('#history-diff-view .ml-diff-row.add').first()).toBeVisible();
+    await expect(page.locator('#history-diff-view .ml-diff-row.del').first()).toBeVisible();
+
+    await page.click('#btn-history-restore');
+    await expect(page.locator('#ml-history-modal')).toBeHidden();
+    await expect(page.locator('.ml-fm-card')).toContainText('Alpha 架构说明');
+    await expect(page.locator('#ml-editor-mount h1')).toContainText('Alpha 核心设计');
+    await expect(page.locator('#ml-editor-mount')).toContainText('追加第一版补充说明');
+    // Rollback automatically created a `回退前备份` snapshot (total 3 snapshots)
+    await expect(page.locator('#history-count-badge')).toHaveText('3');
+
+    // 3. Simulate image drag-drop (`dropImage`) and clipboard paste -> verify pure `./assets/...` relative path in saved Markdown
+    await page.evaluate(() => window.__mlEvent?.('dropImage', { path: '/workspace/architecture-diagram.png' }));
+    const droppedImg = page.locator('#ml-editor-mount img[data-raw-src="./assets/architecture-diagram.png"]');
+    await expect(droppedImg).toBeVisible();
+
+    // Also simulate pasting a 1x1 PNG image directly into `.ProseMirror`
+    await page.evaluate(() => {
+      const pm = document.querySelector('#ml-editor-mount .ProseMirror') as HTMLElement;
+      pm.focus();
+      const pngBytes = Uint8Array.from(
+        atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+        (c) => c.charCodeAt(0)
+      );
+      const file = new File([pngBytes], 'screenshot.png', { type: 'image/png' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const pasteEvt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+      pm.dispatchEvent(pasteEvt);
+    });
+    await expect(page.locator('#ml-editor-mount img')).toHaveCount(2);
+
+    await page.keyboard.press('Meta+s');
+    const savedMd = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/alpha.md'] as string;
+    });
+    expect(savedMd).toContain('./assets/architecture-diagram.png');
+    expect(savedMd).toMatch(/\.\/assets\/img-\d+\.png/);
+    expect(savedMd).not.toContain('marklite://');
+    expect(savedMd).not.toContain('/workspace/assets/');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('7. ⌘C on Markdown table copies pure TSV text (zero <table> HTML tags) + macOS Frosted Glass Settings Window', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // 1. Select across body cells ("内存占用" -> "-83.1%") in the Welcome Markdown table and trigger a real DOM copy event
+    await expect(page.locator('#ml-editor-mount table')).toBeVisible();
+    const copiedPlain = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('#ml-editor-mount table tr'));
+      const firstBodyRow = rows.find((tr) => tr.querySelectorAll('td').length > 0)!;
+      const cells = Array.from(firstBodyRow.querySelectorAll('td'));
+      const range = document.createRange();
+      range.setStartBefore(cells[0]);
+      range.setEndAfter(cells[cells.length - 1]);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+
+      const pm = document.querySelector('#ml-editor-mount .ProseMirror') as HTMLElement;
+      const dt = new DataTransfer();
+      const copyEvt = new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true });
+      pm.dispatchEvent(copyEvt);
+      return dt.getData('text/plain');
+    });
+
+    expect(copiedPlain).not.toContain('<table');
+    expect(copiedPlain).not.toContain('<td');
+    expect(copiedPlain).toContain('内存占用\t320 MB\t54 MB\t-83.1%');
+
+    // Double-clicking titlebar blank area / doc title zooms window, while double-clicking a button does not
+    await page.dblclick('#doc-title');
+    const zoomCountAfterTitle = await page.evaluate(
+      () => (window as unknown as { __mlZoomToggles?: number }).__mlZoomToggles || 0
+    );
+    expect(zoomCountAfterTitle).toBe(1);
+
+    // 2. Open macOS Frosted Glass Settings Window (⌘,) and verify Master-Detail & Grouped White Cards
+    await page.click('#btn-settings');
+    await expect(page.locator('#ml-settings-modal .ml-settings-dialog')).toBeVisible();
+    await expect(page.locator('.ml-cfg-sidebar')).toBeVisible();
+    await expect(page.locator('#settings-stage-title')).toHaveText('模型服务池');
+
+    // Test live connectivity check on Mock-AI-Engine
+    await page.click('#cfg-test-conn');
+    await expect(page.locator('#cfg-conn-status')).toContainText('✓ 连接正常');
+
+    // Test API Key visibility toggle
+    const apiKeyInput = page.locator('input[data-p-field="apiKey"]');
+    await expect(apiKeyInput).toHaveAttribute('type', 'password');
+    await page.click('#cfg-toggle-key-vis');
+    await expect(apiKeyInput).toHaveAttribute('type', 'text');
+
+    // Add a quick DeepSeek template provider via one-click capsule chip
+    await page.click('[data-tpl-idx="0"]');
+    await expect(page.locator('.ml-mac-master-list')).toContainText('DeepSeek 官方');
+
+    // Switch to AI Presets Master-Detail pane
+    await page.click('[data-cfg-tab="presets"]');
+    await expect(page.locator('#settings-stage-title')).toHaveText('AI 指令模板');
+    await expect(page.locator('.ml-mac-master-list')).toContainText('总结选中数据');
+
+    // Switch to General & Appearance Grouped White Cards -> toggle Night theme & Sliding Switch
+    await page.click('[data-cfg-tab="general"]');
+    await expect(page.locator('#settings-stage-title')).toHaveText('通用与外观');
+    await page.click('[data-pick-theme="night"]');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'night');
+    await page.click('[data-pick-theme="github"]');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'github');
+    await page.click('#cfg-toggle-wrap');
+    await expect(page.locator('#cfg-toggle-wrap')).toHaveAttribute('aria-checked', 'false');
+
+    // Switch to Shortcuts & History Protection pane -> close via Escape
+    await page.click('[data-cfg-tab="shortcuts"]');
+    await expect(page.locator('#settings-stage-title')).toHaveText('历史保护与快捷键');
+    await expect(page.locator('#settings-body')).toContainText('纯净文本 / 表格分列复制');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#ml-settings-modal')).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+});

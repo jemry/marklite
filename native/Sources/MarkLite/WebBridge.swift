@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
 import WebKit
@@ -8,13 +9,44 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
     weak var webView: WKWebView?
     weak var window: NSWindow?
     var onReady: (() -> Void)?
+    var onConfirmWindowClose: (() -> Void)?
 
     private var streamTasks: [String: Task<Void, Never>] = [:]
     private let configDir: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".marklite", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".marklite", isDirectory: true)
+        try? fm.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir
     }()
+
+    private static let allowedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"
+    ]
+
+    private var draftAssetsDir: URL {
+        let dir = configDir.appendingPathComponent("draft-assets", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        return dir
+    }
+
+    private var historyDir: URL {
+        let dir = configDir.appendingPathComponent("history", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        return dir
+    }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any],
@@ -28,13 +60,32 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             onReady?()
 
         case "startDrag":
-            if let win = window, let ev = NSApp.currentEvent {
-                win.performDrag(with: ev)
+            if let win = window {
+                let current = NSApp.currentEvent
+                let isMouseDragOrDown = current?.type == .leftMouseDown || current?.type == .leftMouseDragged
+                if let dragEvent = (isMouseDragOrDown ? current : nil) ?? (webView as? MarkLiteWebView)?.lastMouseDownEvent {
+                    win.performDrag(with: dragEvent)
+                }
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "toggleWindowZoom":
+            if let win = window {
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+                if action == "Minimize" {
+                    win.performMiniaturize(nil)
+                } else if action != "None" {
+                    win.zoom(nil)
+                }
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "confirmCloseWindow":
+            resolve(id: id, ok: true, data: ["ok": true])
+            onConfirmWindowClose?()
+
         case "revealInFinder":
-            guard let path = payload["path"] as? String else {
+            guard let path = payload["path"] as? String, !path.isEmpty else {
                 resolve(id: id, ok: false, data: "Missing path")
                 return
             }
@@ -49,36 +100,142 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
-        case "openExternal":
-            if let raw = payload["url"] as? String, let url = URL(string: raw) {
-                NSWorkspace.shared.open(url)
+        case "openHtmlInBrowser":
+            guard let path = payload["path"] as? String, !path.isEmpty else {
+                resolve(id: id, ok: false, data: "Missing path")
+                return
             }
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let ext = url.pathExtension.lowercased()
+            guard (ext == "html" || ext == "htm"), FileManager.default.fileExists(atPath: url.path) else {
+                resolve(id: id, ok: false, data: "Only existing .html/.htm files can be opened in browser")
+                return
+            }
+            NSWorkspace.shared.open(url)
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "openExternal":
+            guard let raw = payload["url"] as? String,
+                  let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                resolve(id: id, ok: false, data: "Blocked non-HTTP(S) external URL")
+                return
+            }
+            NSWorkspace.shared.open(url)
             resolve(id: id, ok: true, data: ["ok": true])
 
         case "saveImage":
-            guard let dir = payload["dir"] as? String,
-                  let base64 = payload["base64"] as? String,
+            guard let base64 = payload["base64"] as? String,
                   let data = Data(base64Encoded: base64) else {
                 resolve(id: id, ok: false, data: "Invalid image payload")
                 return
             }
-            let ext = (payload["ext"] as? String) ?? "png"
-            let assetsDir = URL(fileURLWithPath: dir).appendingPathComponent("assets", isDirectory: true)
+            let dir = (payload["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawExt = ((payload["ext"] as? String) ?? "png").lowercased()
+            let ext = Self.allowedImageExtensions.contains(rawExt) ? rawExt : "png"
+            let isDraft = dir.isEmpty
+            let targetAssetsDir = isDraft
+                ? draftAssetsDir
+                : URL(fileURLWithPath: dir).appendingPathComponent("assets", isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: targetAssetsDir, withIntermediateDirectories: true)
                 let filename = "img-\(Int(Date().timeIntervalSince1970 * 1000)).\(ext)"
-                let fileUrl = assetsDir.appendingPathComponent(filename)
+                let fileUrl = targetAssetsDir.appendingPathComponent(filename)
                 try data.write(to: fileUrl, options: .atomic)
                 resolve(id: id, ok: true, data: [
-                    "relPath": "./assets/\(filename)",
-                    "absPath": fileUrl.path
+                    "relPath": isDraft ? "./.draft-assets/\(filename)" : "./assets/\(filename)",
+                    "absPath": fileUrl.path,
+                    "filename": filename,
+                    "isDraft": isDraft
                 ])
             } catch {
                 resolve(id: id, ok: false, data: error.localizedDescription)
             }
 
+        case "importExternalImage":
+            guard let sourcePath = payload["sourcePath"] as? String, !sourcePath.isEmpty else {
+                resolve(id: id, ok: false, data: "Missing sourcePath")
+                return
+            }
+            let dir = (payload["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            do {
+                let imported = try copyImageIntoAssets(sourceUrl: URL(fileURLWithPath: sourcePath), targetDocDir: dir)
+                resolve(id: id, ok: true, data: imported)
+            } catch {
+                resolve(id: id, ok: false, data: error.localizedDescription)
+            }
+
+        case "readClipboardImage":
+            let dir = (payload["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let pb = NSPasteboard.general
+            // 1. Check if user copied an image file in Finder (⌘C on a .png/.jpg/.webp/.svg)
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+               let firstImg = urls.first(where: { Self.allowedImageExtensions.contains((($0 as NSURL).filePathURL ?? $0).pathExtension.lowercased()) }) {
+                let resolved = (firstImg as NSURL).filePathURL ?? firstImg
+                if let imported = try? copyImageIntoAssets(sourceUrl: resolved, targetDocDir: dir) {
+                    var resp = imported
+                    resp["found"] = true
+                    resolve(id: id, ok: true, data: resp)
+                    return
+                }
+            }
+            // 2. Fallback: raw bitmap data on pasteboard (PNG or TIFF screenshot)
+            var pngData = pb.data(forType: .png)
+            if pngData == nil, let tiffData = pb.data(forType: .tiff),
+               let rep = NSBitmapImageRep(data: tiffData) {
+                pngData = rep.representation(using: .png, properties: [:])
+            }
+            if let data = pngData {
+                let isDraft = dir.isEmpty
+                let targetAssetsDir = isDraft
+                    ? draftAssetsDir
+                    : URL(fileURLWithPath: dir).appendingPathComponent("assets", isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: targetAssetsDir, withIntermediateDirectories: true)
+                    let filename = "img-\(Int(Date().timeIntervalSince1970 * 1000)).png"
+                    let fileUrl = targetAssetsDir.appendingPathComponent(filename)
+                    try data.write(to: fileUrl, options: .atomic)
+                    resolve(id: id, ok: true, data: [
+                        "found": true,
+                        "relPath": isDraft ? "./.draft-assets/\(filename)" : "./assets/\(filename)",
+                        "absPath": fileUrl.path,
+                        "filename": filename,
+                        "isDraft": isDraft
+                    ])
+                } catch {
+                    resolve(id: id, ok: true, data: ["found": false])
+                }
+                return
+            }
+            resolve(id: id, ok: true, data: ["found": false])
+
+        case "migrateDraftImages":
+            guard let targetDir = payload["targetDir"] as? String, !targetDir.isEmpty,
+                  let filenames = payload["filenames"] as? [String] else {
+                resolve(id: id, ok: true, data: ["migrated": []])
+                return
+            }
+            let destAssets = URL(fileURLWithPath: targetDir).appendingPathComponent("assets", isDirectory: true)
+            try? FileManager.default.createDirectory(at: destAssets, withIntermediateDirectories: true)
+            var migrated: [String] = []
+            for rawName in filenames {
+                let safeName = URL(fileURLWithPath: rawName).lastPathComponent
+                guard !safeName.isEmpty else { continue }
+                let srcUrl = draftAssetsDir.appendingPathComponent(safeName)
+                let dstUrl = destAssets.appendingPathComponent(safeName)
+                if FileManager.default.fileExists(atPath: srcUrl.path) {
+                    if !FileManager.default.fileExists(atPath: dstUrl.path) {
+                        try? FileManager.default.copyItem(at: srcUrl, to: dstUrl)
+                    }
+                    try? FileManager.default.removeItem(at: srcUrl)
+                    migrated.append(safeName)
+                }
+            }
+            resolve(id: id, ok: true, data: ["migrated": migrated])
+
         case "readFile":
-            guard let path = payload["path"] as? String else {
+            guard let path = payload["path"] as? String, !path.isEmpty else {
                 resolve(id: id, ok: false, data: "Missing path")
                 return
             }
@@ -99,7 +256,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
 
         case "writeFile":
-            guard let path = payload["path"] as? String,
+            guard let path = payload["path"] as? String, !path.isEmpty,
                   let content = payload["content"] as? String else {
                 resolve(id: id, ok: false, data: "Missing path or content")
                 return
@@ -113,7 +270,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
 
         case "listDir":
-            guard let path = payload["path"] as? String else {
+            guard let path = payload["path"] as? String, !path.isEmpty else {
                 resolve(id: id, ok: true, data: [])
                 return
             }
@@ -136,11 +293,21 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let panel = NSOpenPanel()
             panel.canChooseFiles = true
             panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
-            panel.allowedContentTypes = [UTType.plainText, UTType(filenameExtension: "md") ?? .plainText, UTType(filenameExtension: "markdown") ?? .plainText]
+            panel.allowsMultipleSelection = true
+            var types: [UTType] = [.plainText, .json, .html, .sourceCode, .xml, .yaml]
+            for ext in ["md", "markdown", "mdx", "mdown", "mkd", "jsonc", "log", "html", "htm", "js", "mjs", "ts", "tsx", "jsx", "yaml", "yml", "toml", "sh", "py", "sql", "css"] {
+                if let t = UTType(filenameExtension: ext), !types.contains(t) {
+                    types.append(t)
+                }
+            }
+            panel.allowedContentTypes = types
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
-                if resp == .OK, let url = panel.url {
-                    self?.resolve(id: id, ok: true, data: ["path": url.path])
+                if resp == .OK, !panel.urls.isEmpty {
+                    let paths = panel.urls.map(\.path)
+                    self?.resolve(id: id, ok: true, data: [
+                        "path": paths[0],
+                        "paths": paths
+                    ])
                 } else {
                     self?.resolve(id: id, ok: true, data: [:])
                 }
@@ -160,9 +327,22 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
 
         case "saveFileDialog":
+            let defaultName = (payload["defaultName"] as? String) ?? "未命名.md"
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = (payload["defaultName"] as? String) ?? "未命名.md"
-            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+            panel.nameFieldStringValue = defaultName
+            panel.allowsOtherFileTypes = true
+            let ext = URL(fileURLWithPath: defaultName).pathExtension.lowercased()
+            if ext == "json" || ext == "jsonc" {
+                panel.allowedContentTypes = [.json, .plainText]
+            } else if ext == "txt" || ext == "log" {
+                panel.allowedContentTypes = [.plainText]
+            } else {
+                panel.allowedContentTypes = [
+                    UTType(filenameExtension: "md") ?? .plainText,
+                    .plainText,
+                    .json
+                ]
+            }
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
                     self?.resolve(id: id, ok: true, data: [
@@ -188,15 +368,37 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let cfgUrl = configDir.appendingPathComponent("config.json")
             if let cfg = payload["config"],
                let data = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted]) {
-                try? data.write(to: cfgUrl, options: .atomic)
+                writeRestrictedFile(data: data, to: cfgUrl)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "loadSession":
+            let sessionUrl = configDir.appendingPathComponent("session.json")
+            if let data = try? Data(contentsOf: sessionUrl),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                resolve(id: id, ok: true, data: obj)
+            } else {
+                resolve(id: id, ok: true, data: [:])
+            }
+
+        case "saveSession":
+            let sessionUrl = configDir.appendingPathComponent("session.json")
+            if let session = payload["session"],
+               let data = try? JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted]) {
+                writeRestrictedFile(data: data, to: sessionUrl)
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
         case "loadSidecarAnnotations":
-            let key = safeSidecarKey(path: (payload["path"] as? String) ?? "")
-            let url = configDir.appendingPathComponent("annotations", isDirectory: true).appendingPathComponent("\(key).json")
-            if let data = try? Data(contentsOf: url),
+            let rawPath = (payload["path"] as? String) ?? ""
+            let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
+            let primaryUrl = annDir.appendingPathComponent("\(safeSidecarKey(path: rawPath)).json")
+            let legacyUrl = annDir.appendingPathComponent("\(legacySidecarKey(path: rawPath)).json")
+            if let data = try? Data(contentsOf: primaryUrl),
                let obj = try? JSONSerialization.jsonObject(with: data) {
+                resolve(id: id, ok: true, data: obj)
+            } else if let data = try? Data(contentsOf: legacyUrl),
+                      let obj = try? JSONSerialization.jsonObject(with: data) {
                 resolve(id: id, ok: true, data: obj)
             } else {
                 resolve(id: id, ok: true, data: ["items": []])
@@ -204,12 +406,50 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
 
         case "saveSidecarAnnotations":
             let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
-            try? FileManager.default.createDirectory(at: annDir, withIntermediateDirectories: true)
-            let key = safeSidecarKey(path: (payload["path"] as? String) ?? "")
-            let url = annDir.appendingPathComponent("\(key).json")
+            try? FileManager.default.createDirectory(
+                at: annDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let rawPath = (payload["path"] as? String) ?? ""
+            let url = annDir.appendingPathComponent("\(safeSidecarKey(path: rawPath)).json")
             let obj: [String: Any] = ["version": 1, "items": payload["items"] ?? []]
             if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
-                try? data.write(to: url, options: .atomic)
+                writeRestrictedFile(data: data, to: url)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "loadVersionHistory":
+            let rawKey = (payload["key"] as? String) ?? ""
+            let url = historyDir.appendingPathComponent("\(resolveHistoryFileKey(rawKey)).json")
+            if let data = try? Data(contentsOf: url),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                resolve(id: id, ok: true, data: obj)
+            } else {
+                resolve(id: id, ok: true, data: ["snapshots": []])
+            }
+
+        case "saveVersionHistory":
+            let rawKey = (payload["key"] as? String) ?? ""
+            let url = historyDir.appendingPathComponent("\(resolveHistoryFileKey(rawKey)).json")
+            let obj: [String: Any] = ["version": 1, "snapshots": payload["snapshots"] ?? []]
+            if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted]) {
+                writeRestrictedFile(data: data, to: url)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "migrateVersionHistory":
+            let fromKey = (payload["fromKey"] as? String) ?? ""
+            let toKey = (payload["toKey"] as? String) ?? ""
+            if !fromKey.isEmpty, !toKey.isEmpty {
+                let srcUrl = historyDir.appendingPathComponent("\(resolveHistoryFileKey(fromKey)).json")
+                let dstUrl = historyDir.appendingPathComponent("\(resolveHistoryFileKey(toKey)).json")
+                if FileManager.default.fileExists(atPath: srcUrl.path) {
+                    if FileManager.default.fileExists(atPath: dstUrl.path) {
+                        try? FileManager.default.removeItem(at: dstUrl)
+                    }
+                    try? FileManager.default.moveItem(at: srcUrl, to: dstUrl)
+                }
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
@@ -264,6 +504,58 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         }
     }
 
+    private func copyImageIntoAssets(sourceUrl: URL, targetDocDir: String) throws -> [String: Any] {
+        let stdSource = sourceUrl.standardizedFileURL
+        let ext = stdSource.pathExtension.lowercased()
+        guard Self.allowedImageExtensions.contains(ext),
+              FileManager.default.fileExists(atPath: stdSource.path) else {
+            throw NSError(domain: "MarkLite", code: 415, userInfo: [NSLocalizedDescriptionKey: "不支持的图片格式"])
+        }
+        let isDraft = targetDocDir.isEmpty
+        let targetAssetsDir = isDraft
+            ? draftAssetsDir
+            : URL(fileURLWithPath: targetDocDir).appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetAssetsDir, withIntermediateDirectories: true)
+
+        // If the image already sits inside targetDocDir/assets, reuse it directly without duplicating!
+        if !isDraft, stdSource.deletingLastPathComponent().standardizedFileURL.path == targetAssetsDir.standardizedFileURL.path {
+            let existingName = stdSource.lastPathComponent
+            return [
+                "relPath": "./assets/\(existingName)",
+                "absPath": stdSource.path,
+                "filename": existingName,
+                "isDraft": false
+            ]
+        }
+
+        let stem = stdSource.deletingPathExtension().lastPathComponent
+            .replacingOccurrences(of: "[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]", with: "-", options: .regularExpression)
+            .prefix(32)
+        let suffix = Int(Date().timeIntervalSince1970 * 1000) % 100000
+        let filename = "\(stem.isEmpty ? "img" : String(stem))-\(suffix).\(ext)"
+        let dstUrl = targetAssetsDir.appendingPathComponent(filename)
+        try FileManager.default.copyItem(at: stdSource, to: dstUrl)
+        return [
+            "relPath": isDraft ? "./.draft-assets/\(filename)" : "./assets/\(filename)",
+            "absPath": dstUrl.path,
+            "filename": filename,
+            "isDraft": isDraft
+        ]
+    }
+
+    private func resolveHistoryFileKey(_ rawKey: String) -> String {
+        if rawKey.hasPrefix("draft_") {
+            let safe = rawKey.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+            return String(safe.prefix(80))
+        }
+        return safeSidecarKey(path: rawKey)
+    }
+
+    private func writeRestrictedFile(data: Data, to url: URL) {
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
     private func startAiStream(id: String, payload: [String: Any]) {
         guard let streamId = payload["streamId"] as? String,
               let provider = payload["provider"] as? [String: Any],
@@ -286,7 +578,9 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         }
 
         let endpoint = baseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/chat/completions"
-        guard let url = URL(string: endpoint) else {
+        guard let url = URL(string: endpoint),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
             emitEvent("aiError", payload: ["streamId": streamId, "error": "无效的 Base URL: \(endpoint)"])
             return
         }
@@ -307,6 +601,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                     var errText = ""
                     for try await line in bytes.lines { errText += line }
                     await MainActor.run {
+                        self?.streamTasks.removeValue(forKey: streamId)
                         self?.emitEvent("aiError", payload: ["streamId": streamId, "error": "HTTP \(http.statusCode): \(errText.prefix(240))"])
                     }
                     return
@@ -373,6 +668,17 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
     }
 
     private func safeSidecarKey(path: String) -> String {
+        let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        let baseName = URL(fileURLWithPath: normalized)
+            .lastPathComponent
+            .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+            .prefix(40)
+        return "\(baseName)_\(hex)"
+    }
+
+    private func legacySidecarKey(path: String) -> String {
         let clean = path.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
         return String(clean.suffix(120))
     }

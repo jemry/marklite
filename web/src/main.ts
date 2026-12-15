@@ -3,6 +3,7 @@ import './styles/typora-themes.css';
 import 'katex/dist/katex.min.css';
 
 import { Editor } from '@tiptap/core';
+import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
 import StarterKit from '@tiptap/starter-kit';
 import Table from '@tiptap/extension-table';
 import TableRow from '@tiptap/extension-table-row';
@@ -11,7 +12,6 @@ import TableHeader from '@tiptap/extension-table-header';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import Link from '@tiptap/extension-link';
-import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { Markdown } from 'tiptap-markdown';
@@ -30,7 +30,8 @@ import {
 import {
   AnnotationMark,
   buildRevisePrompt,
-  extractAnnotationsFromMarkdown,
+  clearAnnotationsInSelection,
+  removeAnnotationMarkById,
   restoreAnnotationsInEditor,
   serializeAnnotationsToMarkdown,
   styleColorHex,
@@ -48,25 +49,63 @@ import {
   formatShortDirPath,
   protectPseudoXmlTags
 } from './editor/AiMarkdownCompat';
+import {
+  computeTextStats,
+  detectCodeLanguage,
+  detectDocFormat,
+  formatBadgeMeta,
+  formatJsonContent,
+  isEditableFileEntry,
+  supportsInlineAnnotationComment,
+  validateJsonContent,
+  type DocFormat
+} from './editor/FileFormat';
+import {
+  TabManager,
+  type PersistedSession,
+  type TabSession
+} from './tabs/TabManager';
+import {
+  escapeHtml,
+  isSafeExternalUrl
+} from './utils/security';
+import {
+  createLocalAwareImageExtension,
+  extractAndRewriteDraftImages,
+  registerBrowserImagePreview
+} from './editor/LocalImageExtension';
+import {
+  CleanClipboardExtension,
+  serializeSliceToCleanMarkdown,
+  serializeSliceToPlainText
+} from './editor/CleanClipboard';
+import {
+  appendVersionSnapshot,
+  computeLineDiff,
+  reasonBadgeLabel,
+  toggleSnapshotPin,
+  type SnapshotReason,
+  type VersionSnapshot
+} from './history/VersionHistory';
 import { cancelStream, resolveProvider, streamChat } from './ai/AiService';
-import { renderSettingsModal } from './ai/ConfigModal';
+import { renderSettingsModal, type SettingsTabId } from './ai/ConfigModal';
 
 const lowlight = createLowlight(common);
-mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose' });
+// Hardened securityLevel ('strict' prevents embedded script / click handlers in untrusted Mermaid blocks)
+mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
 
 const WELCOME_MD = `# 欢迎使用 MarkLite
 
-> 轻量、极速、贴合 macOS 原生美学的类 Typora Markdown 编辑器，内置多模型 AI 定制能力与零侵入划词批注。
+> 轻量、极速、贴合 macOS 原生美学的文档工作台，支持多标签页并行打开 Markdown / JSON / TXT，内置多模型 AI 总结解释与零污染批注。
 
 ## 1. 常用快捷键
 
-- **保存 / 打开 / 新建**：\`⌘S\` / \`⌘O\` / \`⌘N\`
-- **源码模式切换**：\`⌘/\`（与 Typora 一致）
-- **专注模式 / 查找替换**：\`⌘⇧F\` / \`⌘F\`
+- **多标签管理**：\`⌘T\` / \`⌘N\` 新建标签 · \`⌘W\` 关闭当前标签 · \`⌘⇧[\` / \`⌘⇧]\` 或 \`⌃Tab\` 切换标签 · \`⌘1~9\` 直达标签
+- **保存 / 打开 / 源码模式**：\`⌘S\` / \`⌘O\`（支持多选文件）/ \`⌘/\`（切换 Markdown 源码模式）
 - **零挤压划词批注**：选中文字后 **右键** 或按 \`⌘⇧R\` 标红、\`⌘⇧H\` 高亮、\`⌘⇧M\` 写评论、\`⌘D\` 加书签、\`⌘⇧E\` 让 AI 生成解释
-- **AI 定制指令**：选中数据或段落后右键选择自定义 AI 指令，或按 \`⌘⇧A\` 打开右侧 **文档 Copilot**
+- **多格式无损编辑**：直接打开 \`.json\`（支持实时语法校验与一键格式化）与 \`.txt\`，右键同样支持评论、AI 解释与数据总结（批注自动走外部侧存，原文件 0 污染）
 
-## 2. 示例数据表格（可试试选中后右键 → 📊 总结选中数据）
+## 2. 示例数据表格（选中后右键 → 📊 总结选中数据）
 
 | 指标模块 | 优化前 | 优化后 | 变化幅度 |
 | --- | --- | --- | --- |
@@ -76,32 +115,37 @@ const WELCOME_MD = `# 欢迎使用 MarkLite
 
 ## 3. 代码高亮、任务列表与图表
 
-- [x] macOS 原生毛玻璃侧边栏与一体化标题栏
-- [x] Typora GitHub 浅色 / Night 深色双主题
-- [x] 单文件尾部隐藏注释落盘批注（GitHub/Typora 打开 0 污染）
+- [x] Notepad++ 风格多开标签页与下次启动会话自动恢复
+- [x] Markdown / JSON / TXT 分流编辑与零污染批注隔离
+- [x] XSS 转义与原生桥接白名单安全加固
 - [ ] 点击右上角 ⚙ 设置你的 DeepSeek / Ollama / OpenAI 模型 Key
 
 \`\`\`typescript
-// 支持 100+ 语言语法高亮
 export function greet(name: string): string {
-  return \`Hello, \${name} — ready for distraction-free writing.\`;
+  return \`Hello, \${name} — multi-tab distraction-free workspace.\`;
 }
 \`\`\`
 `;
 
-// ── Global State ──
+// ── State & Multi-Tab Manager ──
 let config: AppConfig = { ...DEFAULT_CONFIG };
-let currentFilePath: string | null = null;
+const tabManager = new TabManager(WELCOME_MD);
 let currentDirPath: string | null = null;
-let isDirty = false;
-let isSourceMode = false;
-let currentFrontmatter: string | null = null;
-let annotations: AnnotationItem[] = [];
+let isHydratingTab = false;
+let isCodeHighlightMode = false;
+
 let activeStreamId: string | null = null;
 let lastAiOutput = '';
-let lastSelectionRange: { from: number; to: number } | null = null;
-let settingsTab: 'providers' | 'presets' | 'general' = 'providers';
-let autoSaveTimer: number | null = null;
+let lastAiTargetTabId: string | null = null;
+let lastAiPresetMode: 'insert_below' | 'replace' | 'preview' = 'insert_below';
+let lastRichSelectionRange: { from: number; to: number } | null = null;
+let lastCodeSelectionRange: { start: number; end: number } | null = null;
+let settingsTab: SettingsTabId = 'providers';
+
+const autoSaveTimers = new Map<string, number>();
+let sessionSaveTimer: number | null = null;
+let findMatches: Array<{ start: number; end: number }> = [];
+let findActiveIdx = -1;
 
 // ── DOM References ──
 const appEl = document.getElementById('app')!;
@@ -109,25 +153,52 @@ const docDirCrumbEl = document.getElementById('doc-dir-crumb')!;
 const docTitleEl = document.getElementById('doc-title')!;
 const copyPathBtnEl = document.getElementById('btn-copy-path')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
+const tabsListEl = document.getElementById('ml-tabs-list')!;
+const newTabPopEl = document.getElementById('ml-new-tab-pop')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
+const scrollerEl = document.getElementById('ml-editor-scroller')!;
 const frontmatterHost = document.getElementById('ml-frontmatter-host')!;
 const editorMount = document.getElementById('ml-editor-mount')!;
 const sourceEditor = document.getElementById('ml-source-editor') as HTMLTextAreaElement;
+const codeBarEl = document.getElementById('ml-code-bar')!;
+const formatPillEl = document.getElementById('ml-format-pill')!;
+const jsonStatusEl = document.getElementById('ml-json-status')!;
+const htmlWorkspaceEl = document.getElementById('ml-html-workspace')!;
+const htmlFrameEl = document.getElementById('ml-html-frame') as HTMLIFrameElement;
+const btnHtmlPreviewToggle = document.getElementById('btn-html-preview-toggle') as HTMLButtonElement;
+const btnHtmlOpenBrowser = document.getElementById('btn-html-open-browser') as HTMLButtonElement;
+const dropOverlayEl = document.getElementById('ml-drop-overlay')!;
+const codeWorkspaceEl = document.getElementById('ml-code-workspace')!;
+const codeGutterEl = document.getElementById('ml-code-gutter')!;
+const codeEditor = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+const codePreviewEl = document.getElementById('ml-code-preview')!;
+const codePreviewBodyEl = document.getElementById('ml-code-preview-body')!;
 const tableBarEl = document.getElementById('ml-table-bar')!;
 const ctxMenuEl = document.getElementById('ml-ctx-menu')!;
+const ctxRichSwatchGroupEl = document.getElementById('ctx-rich-swatch-group')!;
 const annPopEl = document.getElementById('ml-ann-pop')!;
 const composerEl = document.getElementById('ml-ann-composer')!;
 const composerInputEl = document.getElementById('ml-comp-input') as HTMLTextAreaElement;
-let composerState: { mode: 'comment' | 'tag'; from: number; to: number } | null = null;
+let composerState: {
+  mode: 'comment' | 'tag';
+  tabId: string;
+  format: DocFormat;
+  from: number;
+  to: number;
+  quote: string;
+} | null = null;
 const diffCardEl = document.getElementById('ml-diff-card')!;
 const diffTitleEl = document.getElementById('diff-title')!;
 const diffBadgeEl = document.getElementById('diff-model-badge')!;
 const diffBodyEl = document.getElementById('diff-body')!;
+const diffReplaceBtn = document.getElementById('btn-diff-replace')!;
+const diffInsertBtn = document.getElementById('btn-diff-insert')!;
 const settingsModalEl = document.getElementById('ml-settings-modal')!;
 const settingsBodyEl = document.getElementById('settings-body')!;
 const exportPopEl = document.getElementById('ml-export-pop')!;
 const toastEl = document.getElementById('ml-toast')!;
+const btnSourceEl = document.getElementById('btn-source') as HTMLButtonElement;
 
 function showToast(msg: string) {
   toastEl.textContent = msg;
@@ -135,10 +206,10 @@ function showToast(msg: string) {
   window.clearTimeout((toastEl as unknown as { _t?: number })._t);
   (toastEl as unknown as { _t?: number })._t = window.setTimeout(() => {
     toastEl.classList.add('hidden');
-  }, 2200);
+  }, 2400);
 }
 
-// ── TipTap ProseMirror Editor ──
+// ── TipTap ProseMirror Editor (shared single instance across Markdown tabs) ──
 const editor = new Editor({
   element: editorMount,
   extensions: [
@@ -151,74 +222,696 @@ const editor = new Editor({
     TaskList,
     TaskItem.configure({ nested: true }),
     Link.configure({ openOnClick: false }),
-    Image.configure({ inline: false, allowBase64: true }),
-    Placeholder.configure({ placeholder: '开始写作，或输入 / 唤起快捷块与 AI 指令...' }),
+    createLocalAwareImageExtension(() => tabManager.getActiveTab().dirPath || currentDirPath).configure({
+      inline: false,
+      allowBase64: true
+    }),
+    Placeholder.configure({ placeholder: '开始写作，或选中任意段落右键添加批注与 AI 总结...' }),
     AnnotationMark,
     AiMarkdownCompatExtension,
+    CleanClipboardExtension,
     Markdown.configure({
       html: true,
       tightLists: true,
       bulletListMarker: '-',
       transformPastedText: true,
-      transformCopiedText: true
+      transformCopiedText: false
     })
   ],
   content: WELCOME_MD,
   onUpdate: () => {
-    setDirty(true);
+    if (isHydratingTab) return;
+    const tab = tabManager.getActiveTab();
+    if (tab.format !== 'markdown' || tab.isSourceMode) return;
+    tab.content = getRichEditorBodyMarkdown();
+    tab.isWelcome = false;
+    markTabDirty(tab, true);
     updateStatsAndOutline();
-    scheduleDiagramRender();
   },
   onSelectionUpdate: () => {
+    updateSelectionStatsUI();
+    const tab = tabManager.getActiveTab();
+    if (tab.format !== 'markdown' || tab.isSourceMode) {
+      tableBarEl.classList.add('hidden');
+      return;
+    }
     updateFocusBlock();
     tableBarEl.classList.toggle('hidden', !editor.isActive('table'));
   }
 });
 
-function getCleanMarkdown(): string {
-  if (isSourceMode) return sourceEditor.value;
-  const storage = editor.storage as unknown as { markdown?: { getMarkdown: () => string } };
-  const body = storage.markdown ? storage.markdown.getMarkdown() : editor.getText();
-  return serializeFrontmatter(currentFrontmatter, body);
+interface MarkdownStorageInternal {
+  getMarkdown: () => string;
+  parser?: {
+    parse: (md: string, opts?: { inline?: boolean }) => string;
+  };
+  serializer?: {
+    serialize: (content: unknown) => string;
+  };
 }
 
-function syncFrontmatterUI() {
-  renderFrontmatterCard(frontmatterHost, currentFrontmatter, (nextFm) => {
-    currentFrontmatter = nextFm;
-    setDirty(true);
-  });
+function getMarkdownStorage(): MarkdownStorageInternal | undefined {
+  return (editor.storage as unknown as { markdown?: MarkdownStorageInternal }).markdown;
 }
 
-function setDirty(dirty: boolean) {
-  isDirty = dirty;
-  dirtyDotEl.classList.toggle('dirty', dirty);
-  if (dirty && currentFilePath) {
-    if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
-    autoSaveTimer = window.setTimeout(() => {
-      if (isDirty && currentFilePath) saveCurrentFile(true).catch(() => {});
-    }, 1500);
+function getRichEditorBodyMarkdown(): string {
+  const mdStorage = getMarkdownStorage();
+  return mdStorage ? mdStorage.getMarkdown() : editor.getText();
+}
+
+/**
+ * Return full clean document text of the active tab (without trailing annotation comment).
+ */
+function getActiveCleanDocumentText(): string {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'html') {
+    return tab.isSourceMode ? codeEditor.value : tab.content;
+  }
+  if (tab.format !== 'markdown') {
+    return codeEditor.value;
+  }
+  if (tab.isSourceMode) {
+    return sourceEditor.value;
+  }
+  const body = getRichEditorBodyMarkdown();
+  return serializeFrontmatter(tab.frontmatter, body);
+}
+
+/**
+ * Snapshot live DOM editor state back into the active TabSession before switching or saving.
+ */
+function captureActiveTabSnapshot(): TabSession {
+  const tab = tabManager.getActiveTab();
+  tab.scrollTop = scrollerEl.scrollTop;
+
+  if (tab.format === 'markdown') {
+    if (tab.isSourceMode) {
+      const parsed = extractFrontmatter(sourceEditor.value);
+      tab.frontmatter = parsed.frontmatter;
+      tab.content = parsed.body;
+      tab.selection = {
+        from: sourceEditor.selectionStart || 0,
+        to: sourceEditor.selectionEnd || 0
+      };
+    } else {
+      tab.content = getRichEditorBodyMarkdown();
+      tab.selection = {
+        from: editor.state.selection.from,
+        to: editor.state.selection.to
+      };
+    }
+  } else if (tab.format === 'html' && !tab.isSourceMode) {
+    // HTML sandbox preview is read-only; tab.content already holds latest HTML
+  } else {
+    tab.content = codeEditor.value;
+    tab.selection = {
+      from: codeEditor.selectionStart || 0,
+      to: codeEditor.selectionEnd || 0
+    };
+  }
+  return tab;
+}
+
+/**
+ * Mount the currently active TabSession into the appropriate editor view (Markdown / HTML Sandbox / Code).
+ */
+function mountActiveTabIntoEditors() {
+  isHydratingTab = true;
+  try {
+    const tab = tabManager.getActiveTab();
+    isCodeHighlightMode = false;
+
+    docTitleEl.textContent = tab.title;
+    dirtyDotEl.classList.toggle('dirty', tab.isDirty);
+    if (tab.dirPath) currentDirPath = tab.dirPath;
+    updatePathBreadcrumb(tab);
+
+    const badgeMeta = formatBadgeMeta(tab.format, tab.filePath || tab.title);
+    document.getElementById('sb-format')!.textContent = badgeMeta.badge;
+    document.getElementById('sb-tabs-count')!.textContent = `${tabManager.getTabs().length} 个标签`;
+
+    scrollerEl.classList.remove('html-fullbleed');
+    htmlWorkspaceEl.classList.add('hidden');
+    btnHtmlPreviewToggle.classList.add('hidden');
+    btnHtmlOpenBrowser.classList.add('hidden');
+
+    if (tab.format === 'markdown') {
+      codeBarEl.classList.add('hidden');
+      codeWorkspaceEl.classList.add('hidden');
+      btnSourceEl.disabled = false;
+      btnSourceEl.classList.toggle('active', tab.isSourceMode);
+      document.getElementById('sb-mode')!.textContent = tab.isSourceMode ? '源码模式' : '所见即所得';
+
+      if (tab.isSourceMode) {
+        frontmatterHost.classList.add('hidden');
+        editorMount.classList.add('hidden');
+        tableBarEl.classList.add('hidden');
+        sourceEditor.classList.remove('hidden');
+        sourceEditor.value = serializeFrontmatter(tab.frontmatter, tab.content);
+      } else {
+        sourceEditor.classList.add('hidden');
+        editorMount.classList.remove('hidden');
+        syncFrontmatterUI(tab);
+        editor.commands.setContent(protectPseudoXmlTags(tab.content), false);
+        restoreAnnotationsInEditor(editor, tab.annotations);
+        resolveLocalImagesInDOM(tab.dirPath);
+      }
+    } else if (tab.format === 'html') {
+      frontmatterHost.classList.add('hidden');
+      editorMount.classList.add('hidden');
+      sourceEditor.classList.add('hidden');
+      tableBarEl.classList.add('hidden');
+      codePreviewEl.classList.add('hidden');
+
+      codeBarEl.classList.remove('hidden');
+      formatPillEl.textContent = 'HTML';
+      document.getElementById('btn-json-format')!.classList.add('hidden');
+      document.getElementById('btn-json-minify')!.classList.add('hidden');
+      document.getElementById('btn-code-highlight-toggle')!.classList.add('hidden');
+      btnHtmlPreviewToggle.classList.remove('hidden');
+      btnHtmlOpenBrowser.classList.toggle('hidden', !tab.filePath);
+      btnSourceEl.disabled = false;
+      btnSourceEl.classList.toggle('active', tab.isSourceMode);
+
+      if (tab.isSourceMode) {
+        document.getElementById('btn-code-wrap')!.classList.remove('hidden');
+        btnHtmlPreviewToggle.textContent = '🌐 网页预览';
+        btnHtmlPreviewToggle.classList.remove('active');
+        jsonStatusEl.classList.remove('ok', 'err');
+        codeWorkspaceEl.classList.remove('hidden');
+        codeEditor.classList.remove('hidden');
+        codeEditor.value = tab.content;
+        applyWordWrapUI();
+        updateCodeGutterAndValidation(tab);
+        document.getElementById('sb-mode')!.textContent = 'HTML 源码模式';
+      } else {
+        document.getElementById('btn-code-wrap')!.classList.add('hidden');
+        codeWorkspaceEl.classList.add('hidden');
+        scrollerEl.classList.add('html-fullbleed');
+        htmlWorkspaceEl.classList.remove('hidden');
+        btnHtmlPreviewToggle.textContent = '</> 查看源码';
+        btnHtmlPreviewToggle.classList.add('active');
+        jsonStatusEl.classList.remove('err');
+        jsonStatusEl.classList.add('ok');
+        jsonStatusEl.textContent = '✓ 安全沙箱预览（已隔离原生系统权限）';
+        const selBridgeScript = `<script>(function(){document.addEventListener('selectionchange',function(){try{parent.postMessage({__mlHtmlSel:String(window.getSelection()||'')},'*')}catch(e){}});})();<` + `/script>`;
+        htmlFrameEl.srcdoc = tab.content + selBridgeScript;
+        document.getElementById('sb-mode')!.textContent = 'HTML 沙箱预览';
+      }
+    } else {
+      // Dedicated TXT / JSON / Code (JS/TS/YAML/PY/SH) Editable Workspace
+      frontmatterHost.classList.add('hidden');
+      editorMount.classList.add('hidden');
+      sourceEditor.classList.add('hidden');
+      tableBarEl.classList.add('hidden');
+      btnSourceEl.classList.remove('active');
+      btnSourceEl.disabled = true;
+
+      codeBarEl.classList.remove('hidden');
+      codeWorkspaceEl.classList.remove('hidden');
+      codePreviewEl.classList.add('hidden');
+      codeEditor.classList.remove('hidden');
+      document.getElementById('btn-code-wrap')!.classList.remove('hidden');
+      document.getElementById('btn-code-highlight-toggle')!.classList.remove('active');
+
+      const isJson = tab.format === 'json';
+      const canSyntaxHighlight = tab.format === 'json' || tab.format === 'code';
+      formatPillEl.textContent = badgeMeta.badge;
+      document.getElementById('btn-json-format')!.classList.toggle('hidden', !isJson);
+      document.getElementById('btn-json-minify')!.classList.toggle('hidden', !isJson);
+      document.getElementById('btn-code-highlight-toggle')!.classList.toggle('hidden', !canSyntaxHighlight);
+      document.getElementById('sb-mode')!.textContent = badgeMeta.modeLabel;
+
+      codeEditor.value = tab.content;
+      applyWordWrapUI();
+      updateCodeGutterAndValidation(tab);
+    }
+
+    updateAnnotationStorageBadge(tab);
+    renderTabBar();
+    renderAnnotationsSidebar();
+    updateStatsAndOutline();
+    updateSelectionStatsUI();
+    highlightActiveFileInTree();
+    void refreshHistoryBadge(tab);
+
+    window.requestAnimationFrame(() => {
+      scrollerEl.scrollTop = tab.scrollTop || 0;
+    });
+  } finally {
+    isHydratingTab = false;
   }
 }
 
-function resolveLocalImagesInDOM() {
-  if (!currentDirPath || !isNative()) return;
-  editorMount.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-    const raw = img.getAttribute('src') || '';
-    if (!raw || /^(https?:|data:|marklite:|blob:)/i.test(raw)) return;
-    const abs = raw.startsWith('/') ? raw : `${currentDirPath}/${raw.replace(/^\.\//, '')}`;
-    img.src = `marklite://local-file?path=${encodeURIComponent(abs)}`;
+function updateAnnotationStorageBadge(tab: TabSession) {
+  const el = document.getElementById('sb-ann-mode')!;
+  if (!supportsInlineAnnotationComment(tab.format)) {
+    el.textContent = '批注：外部侧存（零污染锁定）';
+  } else {
+    el.textContent =
+      config.annotationStorage === 'inline_comment' ? '批注：单文件尾部' : '批注：外部侧存';
+  }
+}
+
+function renderTabBar() {
+  const tabs = tabManager.getTabs();
+  const active = tabManager.getActiveTab();
+  tabsListEl.innerHTML = '';
+
+  tabs.forEach((t, idx) => {
+    const meta = formatBadgeMeta(t.format, t.filePath || t.title);
+    const btn = document.createElement('div');
+    btn.className = `ml-tab-item ${t.id === active.id ? 'active' : ''}`;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', t.id === active.id ? 'true' : 'false');
+    btn.dataset.tabId = t.id;
+    btn.title = t.filePath ? `${t.filePath} (⌘${idx + 1})` : `${t.title} (未保存草稿)`;
+
+    const badge = document.createElement('span');
+    badge.className = `ml-tab-badge fmt-${t.format}`;
+    badge.textContent = meta.badge;
+
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'ml-tab-title';
+    titleSpan.textContent = t.title;
+
+    btn.appendChild(badge);
+    btn.appendChild(titleSpan);
+
+    if (t.isDirty) {
+      const dot = document.createElement('span');
+      dot.className = 'ml-tab-dirty';
+      dot.title = '有未保存更改';
+      btn.appendChild(dot);
+    }
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'ml-tab-close';
+    closeBtn.dataset.closeTab = t.id;
+    closeBtn.title = '关闭标签页 (⌘W)';
+    closeBtn.textContent = '✕';
+    btn.appendChild(closeBtn);
+
+    btn.addEventListener('mousedown', (e) => {
+      // Middle-click closes tab like Notepad++ / browsers
+      if (e.button === 1) {
+        e.preventDefault();
+        void requestCloseTab(t.id);
+      }
+    });
+
+    btn.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('[data-close-tab]')) {
+        e.stopPropagation();
+        void requestCloseTab(t.id);
+        return;
+      }
+      switchToTab(t.id);
+    });
+
+    tabsListEl.appendChild(btn);
+  });
+
+  document.getElementById('sb-tabs-count')!.textContent = `${tabs.length} 个标签`;
+}
+
+function switchToTab(tabId: string) {
+  const current = tabManager.getActiveTab();
+  if (current.id === tabId) return;
+  captureActiveTabSnapshot();
+  // Flush pending auto-save for existing disk-backed tab immediately on tab switch
+  if (current.isDirty && current.filePath) {
+    flushPendingAutoSave(current);
+  }
+  tabManager.activateTab(tabId);
+  mountActiveTabIntoEditors();
+  scheduleSessionPersist();
+}
+
+async function requestCloseTab(tabId: string) {
+  if (tabId === tabManager.getActiveTab().id) {
+    captureActiveTabSnapshot();
+  }
+  const target = tabManager.getTabById(tabId);
+  if (!target) return;
+
+  if (target.isDirty) {
+    if (target.filePath) {
+      // Disk-backed file: flush cleanly unless JSON is currently mid-edit invalid and user prefers discard
+      await saveTabToDisk(target, true);
+    } else if (!target.isWelcome) {
+      const shouldDiscard = window.confirm(`标签「${target.title}」尚未保存，确定放弃更改并关闭吗？`);
+      if (!shouldDiscard) return;
+    }
+  }
+
+  clearAutoSaveTimer(target.id);
+  tabManager.closeTab(tabId);
+  mountActiveTabIntoEditors();
+  scheduleSessionPersist();
+}
+
+function syncFrontmatterUI(tab: TabSession) {
+  renderFrontmatterCard(frontmatterHost, tab.frontmatter, (nextFm) => {
+    tab.frontmatter = nextFm;
+    tab.isWelcome = false;
+    markTabDirty(tab, true);
   });
 }
 
-function updateStatsAndOutline() {
-  const text = editor.getText();
-  const words = text.replace(/\s+/g, '').length;
-  const lines = Math.max(1, getCleanMarkdown().split('\n').length);
-  document.getElementById('sb-words')!.textContent = `${words} 字`;
-  document.getElementById('sb-lines')!.textContent = `${lines} 行`;
+function clearAutoSaveTimer(tabId: string) {
+  const existing = autoSaveTimers.get(tabId);
+  if (existing) {
+    window.clearTimeout(existing);
+    autoSaveTimers.delete(tabId);
+  }
+}
 
-  // Rebuild outline from headings
+function flushPendingAutoSave(tab: TabSession) {
+  clearAutoSaveTimer(tab.id);
+  if (!tab.filePath || !tab.isDirty) return;
+  if (tab.format === 'json' && !validateJsonContent(tab.content).valid) {
+    // Do not auto-overwrite broken mid-typing JSON on disk; user can still manual Cmd+S if desired
+    return;
+  }
+  void saveTabToDisk(tab, true).catch(() => {});
+}
+
+// ── Local Version History & Baseline Tracking ──
+const tabBaselineContentMap = new Map<string, { content: string; annotations: AnnotationItem[]; recorded: boolean }>();
+const historyCache = new Map<string, VersionSnapshot[]>();
+
+function getHistoryKeyForTab(tab: TabSession): string {
+  return tab.filePath ? tab.filePath : `draft_${tab.id}`;
+}
+
+function getFullTabCleanContent(tab: TabSession): string {
+  if (tab.format === 'markdown') {
+    return serializeFrontmatter(tab.frontmatter, tab.content);
+  }
+  return tab.content;
+}
+
+async function loadTabSnapshots(tab: TabSession): Promise<VersionSnapshot[]> {
+  const key = getHistoryKeyForTab(tab);
+  if (historyCache.has(key)) {
+    return historyCache.get(key)!;
+  }
+  try {
+    const res = await invokeNative<{ snapshots?: VersionSnapshot[] }>('loadVersionHistory', { key });
+    const list = Array.isArray(res?.snapshots) ? res.snapshots : [];
+    historyCache.set(key, list);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+async function refreshHistoryBadge(tab: TabSession) {
+  const badge = document.getElementById('history-count-badge');
+  if (!badge) return;
+  const list = await loadTabSnapshots(tab);
+  if (tab.id !== tabManager.getActiveTab().id) return;
+  badge.textContent = String(list.length);
+  badge.classList.toggle('hidden', list.length === 0);
+}
+
+async function recordVersionSnapshotForTab(
+  tab: TabSession,
+  reason: SnapshotReason,
+  opts?: { explicitContent?: string; explicitAnnotations?: AnnotationItem[]; label?: string; pinned?: boolean }
+): Promise<boolean> {
+  const key = getHistoryKeyForTab(tab);
+  const existing = await loadTabSnapshots(tab);
+  const content =
+    opts?.explicitContent !== undefined
+      ? opts.explicitContent
+      : tab.id === tabManager.getActiveTab().id && !isHydratingTab
+        ? getActiveCleanDocumentText()
+        : getFullTabCleanContent(tab);
+  if (!content.trim() && reason !== 'milestone') return false;
+
+  const { snapshots, added } = appendVersionSnapshot(existing, {
+    reason,
+    content,
+    annotations: opts?.explicitAnnotations ?? tab.annotations,
+    label: opts?.label,
+    pinned: opts?.pinned
+  });
+
+  if (added) {
+    historyCache.set(key, snapshots);
+    await invokeNative('saveVersionHistory', { key, snapshots }).catch(() => {});
+    if (tab.id === tabManager.getActiveTab().id) {
+      void refreshHistoryBadge(tab);
+    }
+  }
+  return added;
+}
+
+function registerCleanBaselineForTab(tab: TabSession) {
+  tabBaselineContentMap.set(tab.id, {
+    content: getFullTabCleanContent(tab),
+    annotations: tab.annotations.map(a => ({ ...a })),
+    recorded: false
+  });
+}
+
+function markTabDirty(tab: TabSession, dirty: boolean) {
+  if (dirty) {
+    // Before first edit mutates disk via 1.5s auto-save, freeze the original baseline snapshot!
+    const base = tabBaselineContentMap.get(tab.id);
+    if (base && !base.recorded && base.content.trim()) {
+      base.recorded = true;
+      void recordVersionSnapshotForTab(tab, 'baseline', {
+        explicitContent: base.content,
+        explicitAnnotations: base.annotations
+      });
+    }
+  }
+
+  tab.isDirty = dirty;
+  if (tab.id === tabManager.getActiveTab().id) {
+    dirtyDotEl.classList.toggle('dirty', dirty);
+  }
+  renderTabBar();
+  scheduleSessionPersist();
+
+  if (dirty && tab.filePath) {
+    clearAutoSaveTimer(tab.id);
+    const timer = window.setTimeout(() => {
+      autoSaveTimers.delete(tab.id);
+      if (!tab.isDirty || !tab.filePath) return;
+      if (tab.id === tabManager.getActiveTab().id) {
+        captureActiveTabSnapshot();
+      }
+      if (tab.format === 'json' && !validateJsonContent(tab.content).valid) {
+        return;
+      }
+      void saveTabToDisk(tab, true).catch(() => {});
+    }, 1500);
+    autoSaveTimers.set(tab.id, timer);
+  }
+}
+
+// Periodic 3-minute interval snapshot when substantial edits (>= 20 chars delta) occur
+window.setInterval(() => {
+  const tab = tabManager.getActiveTab();
+  if (tab.isWelcome) return;
+  const key = getHistoryKeyForTab(tab);
+  const latest = historyCache.get(key)?.[0];
+  const curText = getActiveCleanDocumentText();
+  if (!curText.trim()) return;
+  const curWords = computeTextStats(curText).nonSpaceChars;
+  if (!latest || Math.abs(curWords - latest.wordCount) >= 20) {
+    void recordVersionSnapshotForTab(tab, 'auto_interval', { explicitContent: curText });
+  }
+}, 180_000);
+
+function scheduleSessionPersist() {
+  if (sessionSaveTimer) window.clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = window.setTimeout(() => {
+    if (!isHydratingTab) {
+      captureActiveTabSnapshot();
+    }
+    const session = tabManager.toPersistedSession(currentDirPath);
+    invokeNative('saveSession', { session }).catch(() => {});
+  }, 400);
+}
+
+function resolveLocalImagesInDOM(_dirPath: string | null) {
+  // Handled cleanly & losslessly by LocalAwareImageExtension NodeView without mutating DOM/attrs!
+}
+
+// ── Code Workspace (TXT & JSON) Helpers ──
+function applyWordWrapUI() {
+  codeEditor.classList.toggle('nowrap', !config.wordWrap);
+  document.getElementById('btn-code-wrap')!.classList.toggle('active', config.wordWrap);
+}
+
+function updateCodeGutterAndValidation(tab: TabSession) {
+  const raw = codeEditor.value;
+  const lineCount = Math.max(1, raw.split('\n').length);
+  const nums: string[] = [];
+  for (let i = 1; i <= lineCount; i++) nums.push(String(i));
+  codeGutterEl.textContent = nums.join('\n');
+
+  if (tab.format === 'json') {
+    const res = validateJsonContent(raw);
+    jsonStatusEl.classList.toggle('ok', res.valid);
+    jsonStatusEl.classList.toggle('err', !res.valid);
+    jsonStatusEl.textContent = res.valid ? `✓ ${res.summary}` : `⚠ ${res.error}`;
+  } else if (tab.format === 'code') {
+    const langInfo = detectCodeLanguage(tab.filePath || tab.title);
+    jsonStatusEl.classList.remove('ok', 'err');
+    jsonStatusEl.textContent = `${langInfo.badge} 代码视图 · ${lineCount} 行`;
+  } else {
+    jsonStatusEl.classList.remove('ok', 'err');
+    jsonStatusEl.textContent = `纯文本可编辑 · ${lineCount} 行`;
+  }
+
+  if (isCodeHighlightMode && (tab.format === 'json' || tab.format === 'code')) {
+    const lang = detectCodeLanguage(tab.filePath || tab.title).lang;
+    renderLowlightDom(raw, lang, codePreviewBodyEl);
+  }
+}
+
+interface HastNode {
+  type: string;
+  value?: string;
+  tagName?: string;
+  properties?: { className?: string[] };
+  children?: HastNode[];
+}
+
+/**
+ * Zero-XSS DOM renderer for lowlight syntax highlight AST.
+ */
+function renderLowlightDom(code: string, lang: string, container: HTMLElement) {
+  container.innerHTML = '';
+  try {
+    const tree = lowlight.highlight(lang, code) as unknown as { children?: HastNode[] };
+    const appendNodes = (nodes: HastNode[] | undefined, parent: Node) => {
+      if (!nodes) return;
+      for (const n of nodes) {
+        if (n.type === 'text') {
+          parent.appendChild(document.createTextNode(n.value || ''));
+        } else if (n.type === 'element') {
+          const span = document.createElement(n.tagName === 'span' ? 'span' : 'span');
+          if (n.properties?.className?.length) {
+            span.className = n.properties.className.join(' ');
+          }
+          appendNodes(n.children, span);
+          parent.appendChild(span);
+        }
+      }
+    };
+    appendNodes(tree.children, container);
+  } catch {
+    container.textContent = code;
+  }
+}
+
+// ── Stats & Outline Sidebar ──
+let latestDocTotalWords = 0;
+let latestDocTotalLines = 1;
+let latestHtmlIframeSelection = '';
+
+function updateStatsAndOutline() {
+  const tab = tabManager.getActiveTab();
+  const fullText = getActiveCleanDocumentText();
+  const baseText =
+    tab.format === 'markdown' && !tab.isSourceMode ? editor.getText() : fullText;
+  const fullStats = computeTextStats(baseText);
+  latestDocTotalWords = fullStats.nonSpaceChars;
+  latestDocTotalLines = Math.max(1, fullText.split('\n').length);
+  latestHtmlIframeSelection = '';
+  renderUnifiedWordAndLineStatus();
+
   const pane = document.getElementById('pane-outline')!;
+  pane.innerHTML = '';
+
+  if (tab.format === 'json') {
+    // Outline top-level keys for JSON objects/arrays
+    try {
+      const parsed = JSON.parse(codeEditor.value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const keys = Object.keys(parsed);
+        if (!keys.length) {
+          pane.innerHTML = '<div class="ml-empty-hint">空 JSON 对象 {}</div>';
+          return;
+        }
+        keys.slice(0, 120).forEach((k) => {
+          const val = (parsed as Record<string, unknown>)[k];
+          const typeTag = Array.isArray(val) ? `[${val.length}]` : val && typeof val === 'object' ? '{…}' : String(val).slice(0, 18);
+          const item = document.createElement('div');
+          item.className = 'ml-outline-item lv1';
+          item.textContent = `${k}: ${typeTag}`;
+          item.addEventListener('click', () => {
+            const needle = `"${k}"`;
+            const idx = codeEditor.value.indexOf(needle);
+            if (idx >= 0) {
+              if (isCodeHighlightMode) toggleCodeHighlightPreview();
+              codeEditor.focus();
+              codeEditor.setSelectionRange(idx, idx + needle.length);
+            }
+          });
+          pane.appendChild(item);
+        });
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    const hint = document.createElement('div');
+    hint.className = 'ml-empty-hint';
+    hint.textContent = 'JSON 结构视图（对象顶层字段将自动列出）';
+    pane.appendChild(hint);
+    return;
+  }
+
+  if (tab.format === 'text' || tab.format === 'html' || tab.format === 'code') {
+    const hint = document.createElement('div');
+    hint.className = 'ml-empty-hint';
+    hint.textContent =
+      tab.format === 'html'
+        ? 'HTML 页面由自带导航或源码视图承载'
+        : tab.format === 'code'
+          ? '代码文件模式（支持高亮预览与一键复制）'
+          : '纯文本模式无标题大纲';
+    pane.appendChild(hint);
+    return;
+  }
+
+  if (tab.isSourceMode) {
+    const lines = sourceEditor.value.split('\n');
+    const mdHeadings: Array<{ level: number; text: string; offset: number }> = [];
+    let runningOffset = 0;
+    for (const ln of lines) {
+      const m = ln.match(/^(#{1,6})\s+(.+)$/);
+      if (m) {
+        mdHeadings.push({ level: m[1].length, text: m[2].trim(), offset: runningOffset });
+      }
+      runningOffset += ln.length + 1;
+    }
+    if (!mdHeadings.length) {
+      pane.innerHTML = '<div class="ml-empty-hint">暂无标题大纲</div>';
+      return;
+    }
+    mdHeadings.forEach((h) => {
+      const div = document.createElement('div');
+      div.className = `ml-outline-item lv${Math.min(h.level, 3)}`;
+      div.textContent = h.text;
+      div.addEventListener('click', () => {
+        sourceEditor.focus();
+        sourceEditor.setSelectionRange(h.offset, h.offset + h.text.length);
+      });
+      pane.appendChild(div);
+    });
+    return;
+  }
+
   const headings: Array<{ level: number; text: string; pos: number }> = [];
   editor.state.doc.descendants((node, pos) => {
     if (node.type.name === 'heading') {
@@ -229,7 +922,6 @@ function updateStatsAndOutline() {
     pane.innerHTML = '<div class="ml-empty-hint">暂无标题大纲</div>';
     return;
   }
-  pane.innerHTML = '';
   headings.forEach(h => {
     const div = document.createElement('div');
     div.className = `ml-outline-item lv${Math.min(h.level, 3)}`;
@@ -255,14 +947,10 @@ function updateFocusBlock() {
   if (node && node.parentElement === root) node.classList.add('is-focused-block');
 }
 
-function scheduleDiagramRender() {
-  // Handled reactively by AiMarkdownCompatExtension ProseMirror Decorations
-}
-
-function updatePathBreadcrumb() {
-  if (currentFilePath && currentDirPath) {
-    docDirCrumbEl.textContent = `${formatShortDirPath(currentDirPath)} /`;
-    docDirCrumbEl.title = `点击在 Finder 中定位：${currentFilePath}`;
+function updatePathBreadcrumb(tab: TabSession) {
+  if (tab.filePath && tab.dirPath) {
+    docDirCrumbEl.textContent = `${formatShortDirPath(tab.dirPath)} /`;
+    docDirCrumbEl.title = `点击在 Finder 中定位：${tab.filePath}`;
     docDirCrumbEl.classList.remove('hidden');
     copyPathBtnEl.classList.remove('hidden');
   } else {
@@ -271,75 +959,169 @@ function updatePathBreadcrumb() {
   }
 }
 
-// ── File Operations ──
-async function openFileAtPath(path: string) {
+// ── File Operations (Multi-Tab Aware) ──
+async function openFileAtPath(path: string, activate = true): Promise<boolean> {
+  const fmt = detectDocFormat(path);
+  if (fmt === 'unsupported') {
+    showToast('暂不支持将 HTML 等非纯文本文档作为编辑格式打开');
+    return false;
+  }
+
+  // If already open in a tab, simply switch to it
+  const existing = tabManager.findTabByPath(path);
+  if (existing) {
+    if (activate) switchToTab(existing.id);
+    return true;
+  }
+
   try {
+    captureActiveTabSnapshot();
+    const prevActive = tabManager.getActiveTab();
+    if (prevActive.isDirty && prevActive.filePath) {
+      flushPendingAutoSave(prevActive);
+    }
+
     const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', { path });
-    currentFilePath = path;
-    currentDirPath = res.dir;
-    docTitleEl.textContent = res.name;
-    updatePathBreadcrumb();
-
-    let cleanMd = res.content;
-    if (config.annotationStorage === 'inline_comment') {
-      const parsed = extractAnnotationsFromMarkdown(res.content);
-      cleanMd = parsed.cleanMarkdown;
-      annotations = parsed.items;
-    } else {
+    let sidecarItems: AnnotationItem[] = [];
+    if (!supportsInlineAnnotationComment(fmt) || config.annotationStorage === 'sidecar') {
       const side = await invokeNative<{ items?: AnnotationItem[] }>('loadSidecarAnnotations', { path }).catch(() => ({ items: [] }));
-      annotations = Array.isArray(side.items) ? side.items : [];
+      sidecarItems = Array.isArray(side.items) ? side.items : [];
     }
 
-    const fmParsed = extractFrontmatter(cleanMd);
-    currentFrontmatter = fmParsed.frontmatter;
+    const opened = tabManager.openOrActivateFile({
+      filePath: path,
+      dirPath: res.dir,
+      title: res.name,
+      rawContent: res.content,
+      annotationStorage: config.annotationStorage,
+      sidecarItems
+    });
+    registerCleanBaselineForTab(opened.tab);
 
-    if (isSourceMode) {
-      frontmatterHost.classList.add('hidden');
-      sourceEditor.value = cleanMd;
+    if (activate) {
+      mountActiveTabIntoEditors();
     } else {
-      syncFrontmatterUI();
-      editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
-      restoreAnnotationsInEditor(editor, annotations);
-      resolveLocalImagesInDOM();
+      renderTabBar();
     }
-    setDirty(false);
-    updateStatsAndOutline();
-    renderAnnotationsSidebar();
-    scheduleDiagramRender();
-    if (currentDirPath) refreshFileTree(currentDirPath);
+    if (res.dir) void refreshFileTree(res.dir);
+    scheduleSessionPersist();
+    return true;
   } catch (e) {
-    showToast(`打开失败：${e}`);
+    showToast(`打开失败：${e instanceof Error ? e.message : String(e)}`);
+    return false;
   }
 }
 
-async function saveCurrentFile(silent = false) {
-  let targetPath = currentFilePath;
+async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> {
+  if (tab.id === tabManager.getActiveTab().id) {
+    captureActiveTabSnapshot();
+  }
+
+  let targetPath = tab.filePath;
+  const previousDraftHistoryKey = !targetPath ? getHistoryKeyForTab(tab) : null;
   if (!targetPath) {
-    if (silent) return;
+    if (silent) return false;
     const picked = await invokeNative<{ path?: string; name?: string; dir?: string }>('saveFileDialog', {
-      defaultName: docTitleEl.textContent || '未命名.md'
+      defaultName: tab.title || '未命名.md'
     });
-    if (!picked?.path) return;
+    if (!picked?.path) return false;
     targetPath = picked.path;
-    currentFilePath = targetPath;
-    if (picked.name) docTitleEl.textContent = picked.name;
-    if (picked.dir) currentDirPath = picked.dir;
-    updatePathBreadcrumb();
+    const nextFmt = detectDocFormat(targetPath);
+    if (nextFmt === 'unsupported') {
+      showToast('不支持保存为该二进制格式');
+      return false;
+    }
+
+    // Migrate any temporary draft pasted images from ~/.marklite/draft-assets/ into <picked.dir>/assets/
+    if (nextFmt === 'markdown' && picked.dir) {
+      const migratedImg = extractAndRewriteDraftImages(tab.content);
+      if (migratedImg.draftFilenames.length > 0) {
+        await invokeNative('migrateDraftImages', {
+          targetDir: picked.dir,
+          filenames: migratedImg.draftFilenames
+        }).catch(() => {});
+        tab.content = migratedImg.rewrittenMarkdown;
+      }
+    }
+
+    const fmtChanged = nextFmt !== tab.format;
+    tabManager.updateTab(tab.id, {
+      filePath: targetPath,
+      title: picked.name || tab.title,
+      dirPath: picked.dir || tab.dirPath
+    });
+
+    // Seamlessly carry over draft version history to the newly saved file path
+    if (previousDraftHistoryKey) {
+      const draftSnaps = historyCache.get(previousDraftHistoryKey);
+      if (draftSnaps) {
+        historyCache.set(targetPath, draftSnaps);
+        historyCache.delete(previousDraftHistoryKey);
+      }
+      await invokeNative('migrateVersionHistory', {
+        fromKey: previousDraftHistoryKey,
+        toKey: targetPath
+      }).catch(() => {});
+    }
+
+    if (tab.id === tabManager.getActiveTab().id) {
+      mountActiveTabIntoEditors();
+    }
   }
 
-  const cleanMd = getCleanMarkdown();
-  const finalContent =
-    config.annotationStorage === 'inline_comment'
-      ? serializeAnnotationsToMarkdown(cleanMd, annotations)
-      : cleanMd;
+  clearAutoSaveTimer(tab.id);
 
-  await invokeNative('writeFile', { path: targetPath, content: finalContent });
-  if (config.annotationStorage === 'sidecar') {
-    await invokeNative('saveSidecarAnnotations', { path: targetPath, items: annotations }).catch(() => {});
+  let diskContent: string;
+  let cleanSnapshotContent: string;
+  const useInlineAnn =
+    supportsInlineAnnotationComment(tab.format) && config.annotationStorage === 'inline_comment';
+
+  if (tab.format === 'markdown') {
+    const cleanMd = serializeFrontmatter(tab.frontmatter, tab.content);
+    cleanSnapshotContent = cleanMd;
+    diskContent = useInlineAnn ? serializeAnnotationsToMarkdown(cleanMd, tab.annotations) : cleanMd;
+  } else {
+    // Zero-pollution guarantee: TXT, JSON, Code & HTML are written verbatim with 0 annotation noise!
+    cleanSnapshotContent = tab.content;
+    diskContent = tab.content;
   }
-  setDirty(false);
-  if (!silent) showToast('已保存');
-  if (currentDirPath && !silent) refreshFileTree(currentDirPath);
+
+  await invokeNative('writeFile', { path: targetPath, content: diskContent });
+
+  if (!useInlineAnn) {
+    await invokeNative('saveSidecarAnnotations', {
+      path: targetPath,
+      items: tab.annotations
+    }).catch(() => {});
+  }
+
+  tab.isDirty = false;
+  tab.isWelcome = false;
+  if (tab.id === tabManager.getActiveTab().id) {
+    dirtyDotEl.classList.remove('dirty');
+  }
+  renderTabBar();
+  scheduleSessionPersist();
+
+  if (!silent) {
+    await recordVersionSnapshotForTab(tab, 'manual_save', {
+      explicitContent: cleanSnapshotContent
+    });
+    showToast(`已保存 ${tab.title}`);
+    if (tab.dirPath) void refreshFileTree(tab.dirPath);
+  }
+  return true;
+}
+
+async function saveCurrentFile(silent = false) {
+  await saveTabToDisk(tabManager.getActiveTab(), silent);
+}
+
+function highlightActiveFileInTree() {
+  const activePath = tabManager.getActiveTab().filePath;
+  document.querySelectorAll<HTMLElement>('#files-list [data-file-path]').forEach((el) => {
+    el.classList.toggle('active', Boolean(activePath && el.dataset.filePath === activePath));
+  });
 }
 
 async function refreshFileTree(dir: string) {
@@ -351,63 +1133,114 @@ async function refreshFileTree(dir: string) {
   dirLabel.title = dir;
   listEl.innerHTML = '';
 
-  // Parent directory item (..)
   const parentDir = dir.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
   if (parentDir !== dir) {
     const up = document.createElement('div');
     up.className = 'ml-file-item';
     up.textContent = '↩ .. (上一级目录)';
-    up.addEventListener('click', () => refreshFileTree(parentDir));
+    up.addEventListener('click', () => void refreshFileTree(parentDir));
     listEl.appendChild(up);
   }
 
-  // Subdirectories first, then Markdown/Text files
   const dirs = entries.filter(e => e.isDir);
-  const mdFiles = entries.filter(e => !e.isDir && /\.(md|markdown|mdx|txt)$/i.test(e.name));
+  const editableFiles = entries.filter(e => !e.isDir && isEditableFileEntry(e.name));
 
   dirs.forEach(d => {
     const div = document.createElement('div');
     div.className = 'ml-file-item';
     div.textContent = `📁 ${d.name}`;
-    div.addEventListener('click', () => refreshFileTree(d.path));
+    div.addEventListener('click', () => void refreshFileTree(d.path));
     listEl.appendChild(div);
   });
 
-  if (!dirs.length && !mdFiles.length) {
+  if (!dirs.length && !editableFiles.length) {
     const empty = document.createElement('div');
     empty.className = 'ml-empty-hint';
-    empty.textContent = '该目录下暂无 Markdown 文件';
+    empty.textContent = '该目录下暂无 MD / JSON / TXT 文件';
     listEl.appendChild(empty);
     return;
   }
 
-  mdFiles.forEach(f => {
+  const activePath = tabManager.getActiveTab().filePath;
+  editableFiles.forEach(f => {
+    const fmt = detectDocFormat(f.name);
+    const icon = fmt === 'json' ? '{}' : fmt === 'code' ? '</>' : fmt === 'html' ? '🌐' : fmt === 'text' ? '📄' : '📝';
     const div = document.createElement('div');
-    div.className = `ml-file-item ${f.path === currentFilePath ? 'active' : ''}`;
-    div.textContent = `📄 ${f.name}`;
+    div.className = `ml-file-item ${f.path === activePath ? 'active' : ''}`;
+    div.dataset.filePath = f.path;
+    div.textContent = `${icon} ${f.name}`;
     div.title = f.path;
-    div.addEventListener('click', () => openFileAtPath(f.path));
+    div.addEventListener('click', () => void openFileAtPath(f.path));
     listEl.appendChild(div);
   });
 }
 
-// ── Annotations: Apply, Render Sidebar, Hover Popover, Right-Click Menu ──
-function applyAnnotation(style: AnnotationStyle, customNote?: string, customTag?: string) {
-  const { from, to } = editor.state.selection;
-  if (from === to) {
-    showToast('请先选中一段文字');
+// ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
+function getActiveSelectionInfo(): {
+  tab: TabSession;
+  text: string;
+  from: number;
+  to: number;
+} {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const { from, to } = editor.state.selection;
+    const text = from !== to ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
+    return { tab, text, from, to };
+  }
+  const activeTa = tab.format === 'markdown' ? sourceEditor : codeEditor;
+  const from = activeTa.selectionStart || 0;
+  const to = activeTa.selectionEnd || 0;
+  const text = from !== to ? activeTa.value.slice(from, to).trim() : '';
+  return { tab, text, from, to };
+}
+
+// ── Annotations: Apply, Render Sidebar (Zero-XSS), Hover Popover, Right-Click ──
+function applyAnnotation(
+  style: AnnotationStyle,
+  customNote?: string,
+  customTag?: string,
+  explicitQuote?: { tabId: string; from: number; to: number; quote: string }
+) {
+  const tab = explicitQuote
+    ? tabManager.getTabById(explicitQuote.tabId) || tabManager.getActiveTab()
+    : tabManager.getActiveTab();
+
+  let from: number;
+  let to: number;
+  let quote: string;
+
+  if (explicitQuote) {
+    from = explicitQuote.from;
+    to = explicitQuote.to;
+    quote = explicitQuote.quote;
+  } else {
+    const sel = getActiveSelectionInfo();
+    from = sel.from;
+    to = sel.to;
+    quote = sel.text;
+  }
+
+  if (from === to || !quote) {
+    showToast('请先选中一段文字或字段');
     return;
   }
-  const quote = editor.state.doc.textBetween(from, to, ' ').trim();
-  if (!quote) return;
+
+  const isRichMd = tab.format === 'markdown' && !tab.isSourceMode && tab.id === tabManager.getActiveTab().id;
 
   if (style === 'bold') {
-    editor.chain().focus().toggleBold().run();
+    if (isRichMd) {
+      editor.chain().focus().toggleBold().run();
+    } else {
+      showToast('纯文本 / 源码模式不支持富文本加粗');
+    }
     return;
   }
 
   const id = 'ann_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  editor.chain().focus().setMark('annotation', { annId: id, annStyle: style }).run();
+  if (isRichMd) {
+    editor.chain().focus().setTextSelection({ from, to }).setMark('annotation', { annId: id, annStyle: style }).run();
+  }
 
   const item: AnnotationItem = {
     id,
@@ -417,98 +1250,292 @@ function applyAnnotation(style: AnnotationStyle, customNote?: string, customTag?
     tag: customTag,
     createdAt: new Date().toISOString().slice(0, 16).replace('T', ' ')
   };
-  annotations.push(item);
-  setDirty(true);
-  renderAnnotationsSidebar();
+  tab.annotations.push(item);
+  tab.isWelcome = false;
+  markTabDirty(tab, true);
+  if (tab.id === tabManager.getActiveTab().id) {
+    renderAnnotationsSidebar();
+  }
 
   if (style === 'explain') {
-    runAiExplainForAnnotation(item);
+    runAiExplainForAnnotation(tab.id, item);
   }
 }
 
 function clearSelectionAnnotation() {
-  const { from, to } = editor.state.selection;
-  if (from === to) return;
-  const quote = editor.state.doc.textBetween(from, to, ' ').trim();
-  editor.chain().focus().unsetMark('annotation').run();
-  annotations = annotations.filter(a => a.quote !== quote);
-  setDirty(true);
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const removedIds = clearAnnotationsInSelection(editor);
+    if (removedIds.length > 0) {
+      const idSet = new Set(removedIds);
+      tab.annotations = tab.annotations.filter(a => !idSet.has(a.id));
+    } else {
+      const sel = getActiveSelectionInfo();
+      if (!sel.text) return;
+      tab.annotations = tab.annotations.filter(a => a.quote !== sel.text);
+    }
+  } else {
+    const sel = getActiveSelectionInfo();
+    if (!sel.text) return;
+    tab.annotations = tab.annotations.filter(a => a.quote !== sel.text);
+  }
+  markTabDirty(tab, true);
   renderAnnotationsSidebar();
 }
 
+/**
+ * Pure DOM construction for annotation sidebar cards:
+ * 100% immune to stored XSS even if quote / note / tag contain raw `<script>` or `<img onerror=...>`!
+ */
 function renderAnnotationsSidebar() {
+  const tab = tabManager.getActiveTab();
+  const annotations = tab.annotations;
   document.getElementById('marks-count')!.textContent = String(annotations.length);
   const list = document.getElementById('marks-list')!;
+  list.innerHTML = '';
+
   if (!annotations.length) {
-    list.innerHTML = '<div class="ml-empty-hint">选中正文右键即可标红、高亮、写评论或生成 AI 解释</div>';
+    const empty = document.createElement('div');
+    empty.className = 'ml-empty-hint';
+    empty.textContent =
+      tab.format === 'markdown'
+        ? '选中正文右键即可标红、高亮、写评论或生成 AI 解释'
+        : `选中 ${tab.format.toUpperCase()} 片段右键可写评论或生成 AI 解释（自动外部侧存，0 污染原文件）`;
+    list.appendChild(empty);
     return;
   }
-  list.innerHTML = '';
+
   annotations.forEach(item => {
     const card = document.createElement('div');
     card.className = 'ml-mark-card';
-    card.innerHTML = `
-      <div class="ml-mark-meta">
-        <span><span class="ml-mark-dot" style="background:${styleColorHex(item.style)}"></span>${styleLabel(item.style)}${item.tag ? ` · #${item.tag}` : ''}</span>
-        <button class="ml-mini-btn" data-del-ann="${item.id}" style="padding:1px 5px;font-size:10px">✕</button>
-      </div>
-      <div class="ml-mark-quote">${item.quote}</div>
-      ${item.note ? `<div class="ml-mark-note">${item.note}</div>` : ''}
-    `;
+    card.dataset.annCardId = item.id;
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'ml-mark-meta';
+
+    const leftLabel = document.createElement('span');
+    const dot = document.createElement('span');
+    dot.className = 'ml-mark-dot';
+    dot.style.background = styleColorHex(item.style);
+    leftLabel.appendChild(dot);
+    leftLabel.appendChild(
+      document.createTextNode(`${styleLabel(item.style)}${item.tag ? ` · #${item.tag}` : ''}`)
+    );
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'ml-mini-btn';
+    delBtn.dataset.delAnn = item.id;
+    delBtn.style.padding = '1px 5px';
+    delBtn.style.fontSize = '10px';
+    delBtn.textContent = '✕';
+
+    metaRow.appendChild(leftLabel);
+    metaRow.appendChild(delBtn);
+
+    const quoteDiv = document.createElement('div');
+    quoteDiv.className = 'ml-mark-quote';
+    quoteDiv.textContent = item.quote;
+
+    card.appendChild(metaRow);
+    card.appendChild(quoteDiv);
+
+    if (item.note) {
+      const noteDiv = document.createElement('div');
+      noteDiv.className = 'ml-mark-note';
+      noteDiv.dataset.annNoteId = item.id;
+      noteDiv.textContent = item.note;
+      card.appendChild(noteDiv);
+    }
+
     card.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('[data-del-ann]')) {
-        annotations = annotations.filter(a => a.id !== item.id);
-        const markEl = editor.view.dom.querySelector(`mark[data-ann-id="${item.id}"]`);
-        if (markEl) {
-          const pos = editor.view.posAtDOM(markEl, 0);
-          editor.chain().setTextSelection({ from: pos, to: pos + item.quote.length }).unsetMark('annotation').run();
+        tab.annotations = tab.annotations.filter(a => a.id !== item.id);
+        if (tab.format === 'markdown' && !tab.isSourceMode) {
+          removeAnnotationMarkById(editor, item.id);
         }
-        setDirty(true);
+        markTabDirty(tab, true);
         renderAnnotationsSidebar();
         return;
       }
-      const markEl = editor.view.dom.querySelector(`mark[data-ann-id="${item.id}"]`) as HTMLElement | null;
-      markEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+      if (tab.format === 'markdown' && !tab.isSourceMode) {
+        const markEl = Array.from(editor.view.dom.querySelectorAll<HTMLElement>('mark.ml-ann')).find(
+          el => el.dataset.annId === item.id
+        );
+        markEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+        const idx = ta.value.indexOf(item.quote);
+        if (idx >= 0) {
+          if (isCodeHighlightMode) toggleCodeHighlightPreview();
+          ta.focus();
+          ta.setSelectionRange(idx, idx + item.quote.length);
+        }
+      }
     });
+
     list.appendChild(card);
   });
 }
 
-// Hover popover on inline marks
+/**
+ * Incrementally update single annotation note node during AI streaming to avoid full DOM rebuild flicker.
+ */
+function updateSingleAnnotationNoteInSidebar(tabId: string, item: AnnotationItem) {
+  if (tabId !== tabManager.getActiveTab().id) return;
+  const existingNoteEl = document.querySelector<HTMLElement>(
+    `#marks-list [data-ann-note-id="${CSS.escape(item.id)}"]`
+  );
+  if (existingNoteEl) {
+    existingNoteEl.textContent = item.note || '';
+  } else {
+    renderAnnotationsSidebar();
+  }
+}
+
+// Hover popover on inline marks (Zero-XSS pure DOM rendering)
 editorMount.addEventListener('mouseover', (e) => {
   const mark = (e.target as HTMLElement).closest('mark.ml-ann') as HTMLElement | null;
   if (!mark) return;
   const id = mark.dataset.annId;
-  const item = annotations.find(a => a.id === id);
+  const tab = tabManager.getActiveTab();
+  const item = tab.annotations.find(a => a.id === id);
   if (!item || (!item.note && !item.tag)) return;
+
   const rect = mark.getBoundingClientRect();
-  annPopEl.innerHTML = `
-    <div class="ml-ann-pop-hd"><span>${styleLabel(item.style)}</span><span>${item.createdAt}</span></div>
-    ${item.tag ? `<div style="margin-bottom:4px;color:#58a6ff">#${item.tag}</div>` : ''}
-    <div>${item.note || ''}</div>
-  `;
+  annPopEl.innerHTML = '';
+
+  const hd = document.createElement('div');
+  hd.className = 'ml-ann-pop-hd';
+  const styleSpan = document.createElement('span');
+  styleSpan.textContent = styleLabel(item.style);
+  const timeSpan = document.createElement('span');
+  timeSpan.textContent = item.createdAt;
+  hd.appendChild(styleSpan);
+  hd.appendChild(timeSpan);
+  annPopEl.appendChild(hd);
+
+  if (item.tag) {
+    const tagDiv = document.createElement('div');
+    tagDiv.style.marginBottom = '4px';
+    tagDiv.style.color = '#58a6ff';
+    tagDiv.textContent = `#${item.tag}`;
+    annPopEl.appendChild(tagDiv);
+  }
+
+  if (item.note) {
+    const noteDiv = document.createElement('div');
+    noteDiv.textContent = item.note;
+    annPopEl.appendChild(noteDiv);
+  }
+
   annPopEl.style.left = `${Math.min(rect.left, window.innerWidth - 340)}px`;
   annPopEl.style.top = `${Math.min(rect.bottom + 8, window.innerHeight - 140)}px`;
   annPopEl.classList.remove('hidden');
 });
+
 editorMount.addEventListener('mouseout', (e) => {
   if ((e.target as HTMLElement).closest('mark.ml-ann')) annPopEl.classList.add('hidden');
 });
 
-// ── AI Actions: Presets, Explain, Auto-Revise by Marks, Copilot ──
-function runPresetAction(preset: AiPreset) {
-  const { from, to } = editor.state.selection;
-  const selectedText = from !== to ? editor.state.doc.textBetween(from, to, '\n').trim() : '';
-  const input = preset.scope === 'document' || !selectedText ? getCleanMarkdown() : selectedText;
-  lastSelectionRange = from !== to ? { from, to } : null;
+// ── Rich Block Markdown Insertion Helper (renders tables, headings, lists properly!) ──
+function applyAiMarkdownOutputToRichEditor(
+  aiMarkdown: string,
+  mode: 'insert_below' | 'replace',
+  savedRange: { from: number; to: number } | null,
+  tab: TabSession
+) {
+  const trimmed = aiMarkdown.trim();
+  if (!trimmed) return;
 
+  if (mode === 'replace' && !savedRange) {
+    // Full-document replace: preserve existing frontmatter unless AI explicitly emitted one
+    const parsedFm = extractFrontmatter(trimmed);
+    if (parsedFm.frontmatter !== null) {
+      tab.frontmatter = parsedFm.frontmatter;
+      syncFrontmatterUI(tab);
+    }
+    editor.commands.setContent(protectPseudoXmlTags(parsedFm.body), true);
+    restoreAnnotationsInEditor(editor, tab.annotations);
+    return;
+  }
+
+  const mdStorage = getMarkdownStorage();
+  const blockHtml = mdStorage?.parser
+    ? mdStorage.parser.parse(protectPseudoXmlTags(trimmed), { inline: false })
+    : `<p>${escapeHtml(trimmed)}</p>`;
+
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = blockHtml;
+  const parsedDoc = PMDOMParser.fromSchema(editor.schema).parse(wrapper);
+
+  const docSize = editor.state.doc.content.size;
+  const tr = editor.state.tr;
+
+  if (mode === 'insert_below') {
+    let insertPos = docSize;
+    if (savedRange) {
+      const clampedTo = Math.max(0, Math.min(savedRange.to, docSize));
+      const $to = editor.state.doc.resolve(clampedTo);
+      // Insert cleanly after the top-level block (e.g. below the entire table or paragraph!)
+      insertPos = $to.depth >= 1 ? $to.after(1) : docSize;
+    }
+    tr.insert(insertPos, parsedDoc.content);
+    editor.view.dispatch(tr.scrollIntoView());
+    return;
+  }
+
+  // mode === 'replace' with a selection range
+  if (savedRange) {
+    const from = Math.max(0, Math.min(savedRange.from, docSize));
+    const to = Math.max(from, Math.min(savedRange.to, docSize));
+    const $from = editor.state.doc.resolve(from);
+    const $to = editor.state.doc.resolve(to);
+    const hasComplexBlock = wrapper.querySelector('table, pre, ul, ol, blockquote, h1, h2, h3, h4, h5, h6') !== null;
+
+    if (hasComplexBlock && ($from.depth > 1 || $to.depth > 1)) {
+      // Selection was inside a table/list and replacement is a full block: replace enclosing top-level block
+      const blockStart = $from.before(1);
+      const blockEnd = $to.after(1);
+      tr.replaceWith(blockStart, blockEnd, parsedDoc.content);
+    } else {
+      const slice = PMDOMParser.fromSchema(editor.schema).parseSlice(wrapper);
+      tr.replaceRange(from, to, slice);
+    }
+    editor.view.dispatch(tr.scrollIntoView());
+  }
+}
+
+// ── AI Actions: Presets, Explain (Tab-Isolated), Auto-Revise, Copilot ──
+function runPresetAction(preset: AiPreset) {
+  const tab = tabManager.getActiveTab();
+  lastAiTargetTabId = tab.id;
+  lastAiPresetMode = preset.outputMode;
+
+  let selectedText = '';
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const { from, to } = editor.state.selection;
+    selectedText = from !== to ? editor.state.doc.textBetween(from, to, '\n').trim() : '';
+    lastRichSelectionRange = from !== to ? { from, to } : null;
+    lastCodeSelectionRange = null;
+  } else {
+    const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    const start = ta.selectionStart || 0;
+    const end = ta.selectionEnd || 0;
+    selectedText = start !== end ? ta.value.slice(start, end).trim() : '';
+    lastCodeSelectionRange = start !== end ? { start, end } : null;
+    lastRichSelectionRange = null;
+  }
+
+  const input = preset.scope === 'document' || !selectedText ? getActiveCleanDocumentText() : selectedText;
   const provider = resolveProvider(config, preset.modelId);
   if (!provider) {
     showToast('请先在设置中配置模型');
     return;
   }
 
-  openDiffCard(`✦ ${preset.name}`, provider.name);
+  openDiffCard(`✦ ${preset.name}`, provider.name, preset.outputMode);
   activeStreamId = streamChat(
     provider,
     [
@@ -532,51 +1559,63 @@ function runPresetAction(preset: AiPreset) {
   );
 }
 
-function runAiExplainForAnnotation(item: AnnotationItem) {
+function runAiExplainForAnnotation(targetTabId: string, item: AnnotationItem) {
   const provider = resolveProvider(config);
   if (!provider) return;
   item.note = 'AI 正在生成解释...';
-  renderAnnotationsSidebar();
+  updateSingleAnnotationNoteInSidebar(targetTabId, item);
+
   let acc = '';
   streamChat(
     provider,
     [
-      { role: 'system', content: '用简洁通俗的中文（≤120字）解释用户选中的术语或句子。' },
+      { role: 'system', content: '用简洁通俗的中文（≤120字）解释用户选中的术语、代码字段或句子。' },
       { role: 'user', content: item.quote }
     ],
     {
       onChunk: (d) => {
         acc += d;
         item.note = acc;
-        renderAnnotationsSidebar();
+        updateSingleAnnotationNoteInSidebar(targetTabId, item);
       },
       onDone: () => {
-        setDirty(true);
+        const ownerTab = tabManager.getTabById(targetTabId);
+        if (ownerTab) {
+          markTabDirty(ownerTab, true);
+        }
         showToast('AI 解释已写入批注');
       },
       onError: (err) => {
         item.note = `生成失败：${err}`;
-        renderAnnotationsSidebar();
+        updateSingleAnnotationNoteInSidebar(targetTabId, item);
       }
     }
   );
 }
 
 function runAiReviseFromAnnotations() {
-  if (!annotations.length) {
-    showToast('当前文档还没有批注标记');
+  const tab = tabManager.getActiveTab();
+  if (!tab.annotations.length) {
+    showToast('当前标签页还没有批注标记');
     return;
   }
   const provider = resolveProvider(config);
   if (!provider) return;
-  const prompt = buildRevisePrompt(docTitleEl.textContent || '当前文档', annotations);
-  lastSelectionRange = null;
-  openDiffCard('✦ AI 按全部批注自动改稿', provider.name);
+
+  lastAiTargetTabId = tab.id;
+  lastRichSelectionRange = null;
+  lastCodeSelectionRange = null;
+  const prompt = buildRevisePrompt(tab.title || '当前文档', tab.annotations);
+
+  openDiffCard('✦ AI 按全部批注自动改稿', provider.name, 'replace');
   activeStreamId = streamChat(
     provider,
     [
-      { role: 'system', content: '你是专业文档编辑。严格按照用户的逐条批注意见修订 Markdown 文档，直接输出修订后的完整 Markdown。' },
-      { role: 'user', content: `${prompt}\n\n---\n原文如下：\n${getCleanMarkdown()}` }
+      {
+        role: 'system',
+        content: `你是专业文档与代码编辑。严格按照用户的逐条批注意见修订内容，直接输出修订后的完整 ${tab.format.toUpperCase()} 原文。`
+      },
+      { role: 'user', content: `${prompt}\n\n---\n原文如下：\n${getActiveCleanDocumentText()}` }
     ],
     {
       onChunk: (d) => {
@@ -595,34 +1634,102 @@ function runAiReviseFromAnnotations() {
   );
 }
 
-function openDiffCard(title: string, modelName: string) {
+function openDiffCard(
+  title: string,
+  modelName: string,
+  preferredMode: 'insert_below' | 'replace' | 'preview' = 'insert_below'
+) {
   if (activeStreamId) cancelStream(activeStreamId);
   lastAiOutput = '';
+  lastAiPresetMode = preferredMode;
   diffTitleEl.textContent = title;
   diffBadgeEl.textContent = modelName;
   diffBodyEl.textContent = '正在思考...';
+
+  // Highlight recommended button based on preset.outputMode!
+  diffReplaceBtn.className = preferredMode === 'replace' ? 'ml-btn-primary' : 'ml-btn-secondary';
+  diffInsertBtn.className = preferredMode === 'insert_below' ? 'ml-btn-primary' : 'ml-btn-secondary';
   diffCardEl.classList.remove('hidden');
 }
 
-// ── UI Wiring ──
+function commitDiffOutput(mode: 'insert_below' | 'replace') {
+  if (!lastAiOutput.trim()) return;
+  if (lastAiTargetTabId && lastAiTargetTabId !== tabManager.getActiveTab().id) {
+    switchToTab(lastAiTargetTabId);
+  }
+  const tab = tabManager.getActiveTab();
+  // Auto-backup snapshot right before AI modifies document content!
+  void recordVersionSnapshotForTab(tab, 'before_ai', {
+    explicitContent: getActiveCleanDocumentText()
+  });
+
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    applyAiMarkdownOutputToRichEditor(lastAiOutput, mode, lastRichSelectionRange, tab);
+    tab.content = getRichEditorBodyMarkdown();
+    markTabDirty(tab, true);
+  } else {
+    const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    const val = ta.value;
+    if (mode === 'insert_below') {
+      const pos = lastCodeSelectionRange ? lastCodeSelectionRange.end : val.length;
+      const prefix = val.slice(0, pos);
+      const suffix = val.slice(pos);
+      const sep = prefix.endsWith('\n') || !prefix ? '\n' : '\n\n';
+      ta.value = `${prefix}${sep}${lastAiOutput.trim()}\n${suffix}`;
+    } else if (lastCodeSelectionRange) {
+      ta.value =
+        val.slice(0, lastCodeSelectionRange.start) +
+        lastAiOutput.trim() +
+        val.slice(lastCodeSelectionRange.end);
+    } else {
+      ta.value = lastAiOutput.trim() + '\n';
+    }
+    if (tab.format === 'markdown') {
+      const parsed = extractFrontmatter(ta.value);
+      tab.frontmatter = parsed.frontmatter;
+      tab.content = parsed.body;
+    } else {
+      tab.content = ta.value;
+      updateCodeGutterAndValidation(tab);
+    }
+    markTabDirty(tab, true);
+    updateStatsAndOutline();
+  }
+  diffCardEl.classList.add('hidden');
+}
+
+// ── UI Wiring & Config Persistence (Zero-XSS) ──
 function applyConfigToUI() {
   document.documentElement.dataset.theme = config.theme;
   const activeProv = resolveProvider(config);
   document.getElementById('sb-model')!.textContent = activeProv ? activeProv.name : '未配置模型';
-  document.getElementById('sb-ann-mode')!.textContent =
-    config.annotationStorage === 'inline_comment' ? '批注：单文件尾部' : '批注：外部侧存';
+  updateAnnotationStorageBadge(tabManager.getActiveTab());
+  applyWordWrapUI();
 
-  // Sync Copilot model selector
+  // Sync Copilot model selector safely
   const sel = document.getElementById('copilot-model-select') as HTMLSelectElement;
-  sel.innerHTML = config.providers
-    .map(p => `<option value="${p.id}" ${p.id === config.activeModelId ? 'selected' : ''}>${p.name}</option>`)
-    .join('');
+  sel.innerHTML = '';
+  config.providers.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.selected = p.id === config.activeModelId;
+    opt.textContent = p.name;
+    sel.appendChild(opt);
+  });
 
-  // Sync Right-click AI Presets
+  // Sync Right-click AI Presets safely
   const ctxAi = document.getElementById('ctx-ai-presets')!;
-  ctxAi.innerHTML = config.presets
-    .map(pr => `<button class="ml-ctx-item" data-run-preset="${pr.id}"><span>${pr.name}</span></button>`)
-    .join('');
+  ctxAi.innerHTML = '';
+  config.presets.forEach((pr) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ml-ctx-item';
+    btn.dataset.runPreset = pr.id;
+    const span = document.createElement('span');
+    span.textContent = pr.name;
+    btn.appendChild(span);
+    ctxAi.appendChild(btn);
+  });
 }
 
 async function persistConfig(next: AppConfig) {
@@ -631,47 +1738,254 @@ async function persistConfig(next: AppConfig) {
   await invokeNative('saveConfig', { config });
 }
 
-// Context menu on right-click inside editor
-editorMount.addEventListener('contextmenu', (e) => {
-  e.preventDefault();
-  const x = Math.min(e.clientX, window.innerWidth - 230);
-  const y = Math.min(e.clientY, window.innerHeight - 340);
-  ctxMenuEl.style.left = `${x}px`;
-  ctxMenuEl.style.top = `${y}px`;
-  ctxMenuEl.classList.remove('hidden');
+// Preserve textarea text selection when right-clicking anywhere inside code/source area
+let pendingTextareaRightClickSel: { ta: HTMLTextAreaElement; start: number; end: number } | null = null;
+function preserveSelectionOnRightMouseDown(e: MouseEvent, ta: HTMLTextAreaElement) {
+  if (e.button === 2 && ta.selectionStart !== ta.selectionEnd) {
+    pendingTextareaRightClickSel = {
+      ta,
+      start: ta.selectionStart,
+      end: ta.selectionEnd
+    };
+  }
+}
+sourceEditor.addEventListener('mousedown', (e) => preserveSelectionOnRightMouseDown(e, sourceEditor));
+codeEditor.addEventListener('mousedown', (e) => preserveSelectionOnRightMouseDown(e, codeEditor));
+codeWorkspaceEl.addEventListener('mousedown', (e) => preserveSelectionOnRightMouseDown(e, codeEditor));
+
+// ── Live Unified Selection / Total Word & Line Counter & Copy Helpers ──
+const sbWordsEl = document.getElementById('sb-words')!;
+const sbLinesEl = document.getElementById('sb-lines')!;
+const ctxCopySelBtn = document.getElementById('ctx-copy-selection')!;
+const ctxCopySelLabel = document.getElementById('ctx-copy-selection-label')!;
+const ctxCopyMdBtn = document.getElementById('ctx-copy-markdown')!;
+const ctxCopyAllBtn = document.getElementById('ctx-copy-all')!;
+
+window.addEventListener('message', (e) => {
+  if (e.source === htmlFrameEl.contentWindow && e.data && typeof e.data.__mlHtmlSel === 'string') {
+    latestHtmlIframeSelection = e.data.__mlHtmlSel;
+    updateSelectionStatsUI();
+  }
 });
+
+function getRawSelectedText(): string {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const { from, to } = editor.state.selection;
+    if (from !== to) {
+      return serializeSliceToPlainText(editor.state.selection.content());
+    }
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed && scrollerEl.contains(domSel.anchorNode)) {
+      return domSel.toString();
+    }
+    return '';
+  }
+  if (isCodeHighlightMode && (tab.format === 'json' || tab.format === 'code')) {
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed && codePreviewEl.contains(domSel.anchorNode)) {
+      return domSel.toString();
+    }
+    return '';
+  }
+  if (tab.format === 'html' && !tab.isSourceMode) {
+    return latestHtmlIframeSelection;
+  }
+  const activeTa = tab.format === 'markdown' ? sourceEditor : codeEditor;
+  const start = activeTa.selectionStart || 0;
+  const end = activeTa.selectionEnd || 0;
+  return start !== end ? activeTa.value.slice(start, end) : '';
+}
+
+function getSelectedCleanMarkdown(): string {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'markdown' || tab.isSourceMode) return getRawSelectedText();
+  const { from, to } = editor.state.selection;
+  if (from === to) return '';
+  const slice = editor.state.selection.content();
+  const mdSerializer = getMarkdownStorage()?.serializer;
+  return serializeSliceToCleanMarkdown(
+    slice,
+    mdSerializer ? (frag) => mdSerializer.serialize(frag) : undefined
+  );
+}
+
+function renderUnifiedWordAndLineStatus() {
+  const rawSel = getRawSelectedText();
+  const tab = tabManager.getActiveTab();
+  const isRichMd = tab.format === 'markdown' && !tab.isSourceMode;
+  if (!rawSel) {
+    sbWordsEl.textContent = `${latestDocTotalWords} 字`;
+    sbWordsEl.removeAttribute('title');
+    sbLinesEl.textContent = `${latestDocTotalLines} 行`;
+    ctxCopySelBtn.classList.add('hidden');
+    ctxCopyMdBtn.classList.add('hidden');
+    return;
+  }
+
+  const st = computeTextStats(rawSel);
+  // Safe pure DOM build: "已选 X / Y 字" right in the bottom-left total word counter slot!
+  sbWordsEl.innerHTML = '';
+  const strongW = document.createElement('span');
+  strongW.className = 'ml-sel-num';
+  strongW.textContent = `已选 ${st.nonSpaceChars}`;
+  sbWordsEl.appendChild(strongW);
+  sbWordsEl.appendChild(document.createTextNode(` / ${latestDocTotalWords} 字`));
+  sbWordsEl.title = `选中有效字数：${st.nonSpaceChars} · 含空格字符：${st.totalChars} · 跨越行数：${st.lines}`;
+
+  if (st.lines > 1) {
+    sbLinesEl.innerHTML = '';
+    const strongL = document.createElement('span');
+    strongL.className = 'ml-sel-num';
+    strongL.textContent = `已选 ${st.lines}`;
+    sbLinesEl.appendChild(strongL);
+    sbLinesEl.appendChild(document.createTextNode(` / ${latestDocTotalLines} 行`));
+  } else {
+    sbLinesEl.textContent = `${latestDocTotalLines} 行`;
+  }
+
+  ctxCopySelLabel.textContent = `📋 复制选中（${st.nonSpaceChars} 字）`;
+  ctxCopySelBtn.classList.remove('hidden');
+  ctxCopyMdBtn.classList.toggle('hidden', !isRichMd);
+}
+
+function updateSelectionStatsUI() {
+  renderUnifiedWordAndLineStatus();
+}
+
+document.addEventListener('selectionchange', () => {
+  updateSelectionStatsUI();
+});
+['select', 'keyup', 'mouseup', 'input'].forEach((evtName) => {
+  sourceEditor.addEventListener(evtName, updateSelectionStatsUI);
+  codeEditor.addEventListener(evtName, updateSelectionStatsUI);
+});
+
+async function copyTextWithFeedback(text: string, toastMsg: string, btnToFlash?: HTMLElement, originalLabel?: string) {
+  await navigator.clipboard.writeText(text);
+  showToast(toastMsg);
+  if (btnToFlash && originalLabel) {
+    btnToFlash.textContent = '✓ 已复制';
+    window.setTimeout(() => {
+      btnToFlash.textContent = originalLabel;
+    }, 1400);
+  }
+}
+
+ctxCopySelBtn.addEventListener('click', () => {
+  ctxMenuEl.classList.add('hidden');
+  const rawSel = getRawSelectedText();
+  if (!rawSel) return;
+  const st = computeTextStats(rawSel);
+  void copyTextWithFeedback(rawSel, `已复制选中内容（${st.nonSpaceChars} 字）`);
+});
+
+ctxCopyMdBtn.addEventListener('click', () => {
+  ctxMenuEl.classList.add('hidden');
+  const mdSel = getSelectedCleanMarkdown();
+  if (!mdSel) return;
+  const st = computeTextStats(mdSel);
+  void copyTextWithFeedback(mdSel, `已复制为 Markdown（${st.nonSpaceChars} 字）`);
+});
+
+ctxCopyAllBtn.addEventListener('click', () => {
+  ctxMenuEl.classList.add('hidden');
+  const full = getActiveCleanDocumentText();
+  const st = computeTextStats(full);
+  void copyTextWithFeedback(full, `已复制全文（${st.nonSpaceChars} 字 · ${st.lines} 行）`);
+});
+
+// Context menu on right-click across Markdown WYSIWYG, Markdown Source, and TXT/JSON/Code Editor
+function showEditorContextMenu(e: MouseEvent) {
+  e.preventDefault();
+  if (pendingTextareaRightClickSel) {
+    const { ta, start, end } = pendingTextareaRightClickSel;
+    pendingTextareaRightClickSel = null;
+    ta.focus();
+    ta.setSelectionRange(start, end);
+  }
+  updateSelectionStatsUI();
+  const tab = tabManager.getActiveTab();
+  const isRichMd = tab.format === 'markdown' && !tab.isSourceMode;
+  ctxRichSwatchGroupEl.classList.toggle('hidden', !isRichMd);
+
+  const x = Math.min(e.clientX, window.innerWidth - 245);
+  const y = Math.min(e.clientY, window.innerHeight - 380);
+  ctxMenuEl.style.left = `${Math.max(8, x)}px`;
+  ctxMenuEl.style.top = `${Math.max(8, y)}px`;
+  ctxMenuEl.classList.remove('hidden');
+}
+
+editorMount.addEventListener('contextmenu', showEditorContextMenu);
+sourceEditor.addEventListener('contextmenu', showEditorContextMenu);
+codeWorkspaceEl.addEventListener('contextmenu', showEditorContextMenu);
 
 document.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   if (!t.closest('#ml-ctx-menu')) ctxMenuEl.classList.add('hidden');
   if (!t.closest('#ml-export-pop') && !t.closest('#btn-export')) exportPopEl.classList.add('hidden');
+  if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
   if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
     composerEl.classList.add('hidden');
     composerState = null;
   }
+  syncPopOpenClass();
 });
 
-function openAnnotationComposer(mode: 'comment' | 'tag') {
-  const { from, to } = editor.state.selection;
-  if (from === to) {
-    showToast('请先选中一段文字');
+function syncPopOpenClass() {
+  const histEl = document.getElementById('ml-history-modal');
+  const anyOpen =
+    !newTabPopEl.classList.contains('hidden') ||
+    !exportPopEl.classList.contains('hidden') ||
+    !ctxMenuEl.classList.contains('hidden') ||
+    !settingsModalEl.classList.contains('hidden') ||
+    Boolean(histEl && !histEl.classList.contains('hidden'));
+  appEl.classList.toggle('pop-open', anyOpen);
+  if (anyOpen) {
+    // Force synchronous layout flush so sandboxed OOPIF hit-test surface detaches immediately
+    void htmlWorkspaceEl.offsetHeight;
+  }
+}
+
+function openAnnotationComposer(mode: 'comment' | 'tag', anchorPos?: { x: number; y: number }) {
+  const sel = getActiveSelectionInfo();
+  if (sel.from === sel.to || !sel.text) {
+    showToast('请先选中一段文字或代码字段');
     return;
   }
-  const quote = editor.state.doc.textBetween(from, to, ' ').trim();
-  if (!quote) return;
 
-  composerState = { mode, from, to };
+  composerState = {
+    mode,
+    tabId: sel.tab.id,
+    format: sel.tab.format,
+    from: sel.from,
+    to: sel.to,
+    quote: sel.text
+  };
+
   document.getElementById('ml-comp-title')!.textContent = mode === 'comment' ? '💬 添加评论' : '🏷️ 添加标签';
   document.getElementById('ml-comp-hint')!.textContent = mode === 'comment' ? '⌘↵ 保存 · Esc 取消' : 'Enter 保存 · Esc 取消';
-  document.getElementById('ml-comp-quote')!.textContent = `「${quote.slice(0, 60)}${quote.length > 60 ? '…' : ''}」`;
+  document.getElementById('ml-comp-quote')!.textContent = `「${sel.text.slice(0, 60)}${sel.text.length > 60 ? '…' : ''}」`;
   document.getElementById('ml-comp-quick-tags')!.classList.toggle('hidden', mode !== 'tag');
   composerInputEl.rows = mode === 'comment' ? 3 : 1;
   composerInputEl.placeholder = mode === 'comment' ? '输入批注或改稿意见...' : '输入标签名（或点上方快捷标签）...';
   composerInputEl.value = '';
 
-  const coords = editor.view.coordsAtPos(to);
-  const left = Math.max(16, Math.min(coords.left, window.innerWidth - 350));
-  const top = Math.max(48, Math.min(coords.bottom + 10, window.innerHeight - 230));
+  let rawLeft = window.innerWidth / 2 - 165;
+  let rawTop = 140;
+  if (sel.tab.format === 'markdown' && !sel.tab.isSourceMode) {
+    try {
+      const coords = editor.view.coordsAtPos(sel.to);
+      rawLeft = coords.left;
+      rawTop = coords.bottom + 10;
+    } catch { /* use fallback */ }
+  } else if (anchorPos) {
+    rawLeft = anchorPos.x;
+    rawTop = anchorPos.y + 8;
+  }
+
+  const left = Math.max(16, Math.min(rawLeft, window.innerWidth - 350));
+  const top = Math.max(72, Math.min(rawTop, window.innerHeight - 230));
   composerEl.style.left = `${left}px`;
   composerEl.style.top = `${top}px`;
   composerEl.classList.remove('hidden');
@@ -681,13 +1995,19 @@ function openAnnotationComposer(mode: 'comment' | 'tag') {
 function submitAnnotationComposer() {
   if (!composerState) return;
   const val = composerInputEl.value.trim();
-  const { mode, from, to } = composerState;
+  const state = composerState;
   composerEl.classList.add('hidden');
   composerState = null;
   if (!val) return;
-  editor.commands.setTextSelection({ from, to });
-  if (mode === 'comment') applyAnnotation('comment', val);
-  else applyAnnotation('tag', undefined, val.replace(/^#/, ''));
+
+  const explicit = {
+    tabId: state.tabId,
+    from: state.from,
+    to: state.to,
+    quote: state.quote
+  };
+  if (state.mode === 'comment') applyAnnotation('comment', val, undefined, explicit);
+  else applyAnnotation('tag', undefined, val.replace(/^#/, ''), explicit);
 }
 
 document.getElementById('ml-comp-cancel')!.addEventListener('click', () => {
@@ -713,6 +2033,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-qtag]').forEach(btn => {
 });
 
 ctxMenuEl.addEventListener('click', (e) => {
+  const me = e as MouseEvent;
   const annBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-ann]');
   if (annBtn) {
     const act = annBtn.dataset.ann!;
@@ -720,9 +2041,9 @@ ctxMenuEl.addEventListener('click', (e) => {
     if (act === 'clear') {
       clearSelectionAnnotation();
     } else if (act === 'comment') {
-      openAnnotationComposer('comment');
+      openAnnotationComposer('comment', { x: me.clientX, y: me.clientY });
     } else if (act === 'tag') {
-      openAnnotationComposer('tag');
+      openAnnotationComposer('tag', { x: me.clientX, y: me.clientY });
     } else {
       applyAnnotation(act as AnnotationStyle);
     }
@@ -742,24 +2063,66 @@ document.getElementById('btn-diff-cancel')!.addEventListener('click', () => {
   diffCardEl.classList.add('hidden');
 });
 document.getElementById('btn-diff-copy')!.addEventListener('click', () => {
-  navigator.clipboard.writeText(lastAiOutput);
+  void navigator.clipboard.writeText(lastAiOutput);
   showToast('已复制到剪贴板');
 });
-document.getElementById('btn-diff-insert')!.addEventListener('click', () => {
-  if (lastSelectionRange) {
-    editor.chain().focus().setTextSelection(lastSelectionRange.to).insertContent(`\n\n${lastAiOutput}\n`).run();
-  } else {
-    editor.chain().focus('end').insertContent(`\n\n${lastAiOutput}\n`).run();
+diffInsertBtn.addEventListener('click', () => commitDiffOutput('insert_below'));
+diffReplaceBtn.addEventListener('click', () => commitDiffOutput('replace'));
+
+// Status bar storage mode quick toggle
+document.getElementById('sb-ann-mode')!.addEventListener('click', () => {
+  const tab = tabManager.getActiveTab();
+  if (!supportsInlineAnnotationComment(tab.format)) {
+    showToast('JSON / TXT 文件固定使用外部侧存，确保原文件 0 污染');
+    return;
   }
-  diffCardEl.classList.add('hidden');
+  const nextMode = config.annotationStorage === 'inline_comment' ? 'sidecar' : 'inline_comment';
+  void persistConfig({ ...config, annotationStorage: nextMode });
+  showToast(nextMode === 'inline_comment' ? '已切换为：单文件尾部注释存储' : '已切换为：外部侧存（原文件 0 改动）');
 });
-document.getElementById('btn-diff-replace')!.addEventListener('click', () => {
-  if (lastSelectionRange) {
-    editor.chain().focus().setTextSelection(lastSelectionRange).insertContent(lastAiOutput).run();
-  } else {
-    editor.commands.setContent(lastAiOutput, true);
+
+// ── New Tab & File Toolbar Actions ──
+function createNewDocumentTab(format: DocFormat = 'markdown') {
+  captureActiveTabSnapshot();
+  const prev = tabManager.getActiveTab();
+  if (prev.isDirty && prev.filePath) {
+    flushPendingAutoSave(prev);
   }
-  diffCardEl.classList.add('hidden');
+  tabManager.createNewTab({ format, dirPath: currentDirPath });
+  mountActiveTabIntoEditors();
+  scheduleSessionPersist();
+}
+
+document.getElementById('btn-new')!.addEventListener('click', () => createNewDocumentTab('markdown'));
+document.getElementById('btn-tab-add')!.addEventListener('click', () => createNewDocumentTab('markdown'));
+const btnTabAddMenuEl = document.getElementById('btn-tab-add-menu')!;
+btnTabAddMenuEl.addEventListener('pointerdown', () => {
+  // Detach sandboxed OOPIF hit-test surface BEFORE click completes
+  if (newTabPopEl.classList.contains('hidden')) {
+    appEl.classList.add('pop-open');
+    void htmlWorkspaceEl.offsetHeight;
+  }
+});
+btnTabAddMenuEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  window.focus();
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  newTabPopEl.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+  newTabPopEl.style.top = `${rect.bottom + 4}px`;
+  newTabPopEl.classList.toggle('hidden');
+  syncPopOpenClass();
+});
+newTabPopEl.querySelectorAll<HTMLButtonElement>('[data-new-fmt]').forEach((btn) => {
+  const triggerNewFmt = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (newTabPopEl.classList.contains('hidden')) return;
+    newTabPopEl.classList.add('hidden');
+    syncPopOpenClass();
+    createNewDocumentTab(btn.dataset.newFmt as DocFormat);
+  };
+  btn.addEventListener('pointerdown', triggerNewFmt);
+  btn.addEventListener('click', triggerNewFmt);
 });
 
 // Titlebar buttons
@@ -777,51 +2140,95 @@ document.getElementById('btn-focus')!.addEventListener('click', function () {
   updateFocusBlock();
 });
 document.getElementById('btn-theme')!.addEventListener('click', () => {
-  persistConfig({ ...config, theme: config.theme === 'github' ? 'night' : 'github' });
+  void persistConfig({ ...config, theme: config.theme === 'github' ? 'night' : 'github' });
 });
-document.getElementById('btn-source')!.addEventListener('click', toggleSourceMode);
+btnSourceEl.addEventListener('click', toggleSourceMode);
+
 document.getElementById('btn-open')!.addEventListener('click', async () => {
-  const res = await invokeNative<{ path?: string }>('openFileDialog');
-  if (res?.path) openFileAtPath(res.path);
+  const res = await invokeNative<{ path?: string; paths?: string[] }>('openFileDialog');
+  const list = Array.isArray(res?.paths) && res.paths.length ? res.paths : res?.path ? [res.path] : [];
+  for (let i = 0; i < list.length; i++) {
+    await openFileAtPath(list[i], i === list.length - 1);
+  }
 });
 document.getElementById('btn-open-folder')!.addEventListener('click', async () => {
   const res = await invokeNative<{ path?: string }>('openFolderDialog');
   if (res?.path) {
-    refreshFileTree(res.path);
+    await refreshFileTree(res.path);
+    scheduleSessionPersist();
   }
 });
 document.getElementById('btn-reveal-dir')!.addEventListener('click', () => {
-  if (currentFilePath) invokeNative('revealInFinder', { path: currentFilePath }).catch(() => {});
+  const tab = tabManager.getActiveTab();
+  if (tab.filePath) invokeNative('revealInFinder', { path: tab.filePath }).catch(() => {});
   else if (currentDirPath) invokeNative('revealInFinder', { path: currentDirPath }).catch(() => {});
 });
 docDirCrumbEl.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (currentFilePath) invokeNative('revealInFinder', { path: currentFilePath }).catch(() => {});
+  const tab = tabManager.getActiveTab();
+  if (tab.filePath) invokeNative('revealInFinder', { path: tab.filePath }).catch(() => {});
 });
 copyPathBtnEl.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (currentFilePath) {
-    navigator.clipboard.writeText(currentFilePath);
+  const tab = tabManager.getActiveTab();
+  if (tab.filePath) {
+    void navigator.clipboard.writeText(tab.filePath);
     showToast('已复制完整文件路径');
   }
 });
-document.getElementById('btn-new')!.addEventListener('click', () => {
-  currentFilePath = null;
-  currentFrontmatter = null;
-  docTitleEl.textContent = '未命名.md';
-  updatePathBreadcrumb();
-  annotations = [];
-  syncFrontmatterUI();
-  editor.commands.setContent('# 新文档\n\n', false);
-  setDirty(false);
-  renderAnnotationsSidebar();
-  updateStatsAndOutline();
-});
 
-// Native window dragging on titlebar center (ignore clicks on breadcrumb/copy buttons)
-document.getElementById('ml-drag-region')!.addEventListener('mousedown', (e) => {
-  if ((e.target as HTMLElement).closest('button')) return;
-  if (e.button === 0) invokeNative('startDrag').catch(() => {});
+// Native macOS window dragging (>= 3px move threshold so double-click is never swallowed by AppKit performDrag!)
+// and standard double-click titlebar/tabbar-blank zoom/restore (`win.zoom(nil)`).
+const titlebarEl = document.getElementById('ml-titlebar')!;
+const tabbarEl = document.getElementById('ml-tabbar')!;
+const CHROME_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, .ml-tab-item';
+
+let pendingWindowDrag: { startX: number; startY: number; triggered: boolean } | null = null;
+
+function isBlankChromeBackground(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return !el.closest(CHROME_INTERACTIVE_SELECTOR);
+}
+
+function handleChromeMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || !isBlankChromeBackground(e.target)) return;
+  if (e.detail >= 2) {
+    // Second click of a double-click: cancel any pending drag so dblclick fires cleanly
+    pendingWindowDrag = null;
+    return;
+  }
+  pendingWindowDrag = { startX: e.screenX, startY: e.screenY, triggered: false };
+}
+
+function handleChromeDoubleClick(e: MouseEvent) {
+  if (!isBlankChromeBackground(e.target)) return;
+  e.preventDefault();
+  pendingWindowDrag = null;
+  invokeNative('toggleWindowZoom').catch(() => {});
+}
+
+titlebarEl.addEventListener('mousedown', handleChromeMouseDown);
+tabbarEl.addEventListener('mousedown', handleChromeMouseDown);
+titlebarEl.addEventListener('dblclick', handleChromeDoubleClick);
+tabbarEl.addEventListener('dblclick', handleChromeDoubleClick);
+
+window.addEventListener('mousemove', (e) => {
+  if (!pendingWindowDrag || pendingWindowDrag.triggered) return;
+  if ((e.buttons & 1) === 0) {
+    pendingWindowDrag = null;
+    return;
+  }
+  if (Math.hypot(e.screenX - pendingWindowDrag.startX, e.screenY - pendingWindowDrag.startY) >= 4) {
+    pendingWindowDrag.triggered = true;
+    invokeNative('startDrag').catch(() => {});
+  }
+});
+window.addEventListener('mouseup', () => {
+  pendingWindowDrag = null;
+});
+window.addEventListener('blur', () => {
+  pendingWindowDrag = null;
 });
 
 // Sidebar tab switching
@@ -829,17 +2236,18 @@ document.querySelectorAll<HTMLButtonElement>('[data-side-tab]').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('[data-side-tab]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
-    const tab = btn.dataset.sideTab!;
-    document.getElementById('pane-outline')!.classList.toggle('hidden', tab !== 'outline');
-    document.getElementById('pane-files')!.classList.toggle('hidden', tab !== 'files');
-    document.getElementById('pane-marks')!.classList.toggle('hidden', tab !== 'marks');
+    const sideTab = btn.dataset.sideTab!;
+    document.getElementById('pane-outline')!.classList.toggle('hidden', sideTab !== 'outline');
+    document.getElementById('pane-files')!.classList.toggle('hidden', sideTab !== 'files');
+    document.getElementById('pane-marks')!.classList.toggle('hidden', sideTab !== 'marks');
   });
 });
 
 // Marks footer actions
 document.getElementById('btn-copy-revise-prompt')!.addEventListener('click', () => {
-  if (!annotations.length) return showToast('暂无批注');
-  navigator.clipboard.writeText(buildRevisePrompt(docTitleEl.textContent || '当前文档', annotations));
+  const tab = tabManager.getActiveTab();
+  if (!tab.annotations.length) return showToast('暂无批注');
+  void navigator.clipboard.writeText(buildRevisePrompt(tab.title || '当前文档', tab.annotations));
   showToast('已复制改稿 Prompt');
 });
 document.getElementById('btn-ai-revise-marks')!.addEventListener('click', runAiReviseFromAnnotations);
@@ -852,107 +2260,368 @@ tableBarEl.addEventListener('click', (e) => {
   editor.chain().focus()[cmd]().run();
 });
 
-// Source mode toggle
+// ── Markdown Source Mode, HTML Sandbox Toggle & TXT/JSON Code Editor Wiring ──
 function toggleSourceMode() {
-  const nextSourceMode = !isSourceMode;
-  if (nextSourceMode) {
-    // Must read markdown from TipTap BEFORE flipping isSourceMode to true
-    sourceEditor.value = getCleanMarkdown();
-    isSourceMode = true;
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'html') {
+    if (tab.isSourceMode) {
+      tab.content = codeEditor.value;
+    }
+    tab.isSourceMode = !tab.isSourceMode;
+    mountActiveTabIntoEditors();
+    scheduleSessionPersist();
+    return;
+  }
+  if (tab.format !== 'markdown') return;
+
+  if (!tab.isSourceMode) {
+    const fullMd = serializeFrontmatter(tab.frontmatter, getRichEditorBodyMarkdown());
+    tab.isSourceMode = true;
+    sourceEditor.value = fullMd;
     frontmatterHost.classList.add('hidden');
     editorMount.classList.add('hidden');
+    tableBarEl.classList.add('hidden');
     sourceEditor.classList.remove('hidden');
     sourceEditor.focus();
   } else {
-    isSourceMode = false;
+    tab.isSourceMode = false;
     const fmParsed = extractFrontmatter(sourceEditor.value);
-    currentFrontmatter = fmParsed.frontmatter;
-    syncFrontmatterUI();
-    editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
-    restoreAnnotationsInEditor(editor, annotations);
+    tab.frontmatter = fmParsed.frontmatter;
+    tab.content = fmParsed.body;
+    isHydratingTab = true;
+    try {
+      syncFrontmatterUI(tab);
+      editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
+      restoreAnnotationsInEditor(editor, tab.annotations);
+      resolveLocalImagesInDOM(tab.dirPath);
+    } finally {
+      isHydratingTab = false;
+    }
     sourceEditor.classList.add('hidden');
     editorMount.classList.remove('hidden');
     editor.commands.focus();
-    scheduleDiagramRender();
   }
-  document.getElementById('btn-source')!.classList.toggle('active', isSourceMode);
-  document.getElementById('sb-mode')!.textContent = isSourceMode ? '源码模式' : '所见即所得';
+  btnSourceEl.classList.toggle('active', tab.isSourceMode);
+  document.getElementById('sb-mode')!.textContent = tab.isSourceMode ? '源码模式' : '所见即所得';
+  updateStatsAndOutline();
+  scheduleSessionPersist();
 }
-sourceEditor.addEventListener('input', () => setDirty(true));
 
-// Settings modal
+sourceEditor.addEventListener('input', () => {
+  if (isHydratingTab) return;
+  const tab = tabManager.getActiveTab();
+  const parsed = extractFrontmatter(sourceEditor.value);
+  tab.frontmatter = parsed.frontmatter;
+  tab.content = parsed.body;
+  tab.isWelcome = false;
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+});
+
+codeEditor.addEventListener('input', () => {
+  if (isHydratingTab) return;
+  const tab = tabManager.getActiveTab();
+  tab.content = codeEditor.value;
+  tab.isWelcome = false;
+  updateCodeGutterAndValidation(tab);
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+});
+
+// Support 2-space Tab indentation inside codeEditor & sourceEditor
+function handleCodeTabKey(e: KeyboardEvent, ta: HTMLTextAreaElement) {
+  if (e.key !== 'Tab') return;
+  e.preventDefault();
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  const val = ta.value;
+  if (e.shiftKey) {
+    // Outdent leading 2 spaces on current line
+    const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+    if (val.slice(lineStart, lineStart + 2) === '  ') {
+      ta.value = val.slice(0, lineStart) + val.slice(lineStart + 2);
+      ta.selectionStart = Math.max(lineStart, start - 2);
+      ta.selectionEnd = Math.max(lineStart, end - 2);
+      ta.dispatchEvent(new Event('input'));
+    }
+  } else {
+    ta.value = val.slice(0, start) + '  ' + val.slice(end);
+    ta.selectionStart = ta.selectionEnd = start + 2;
+    ta.dispatchEvent(new Event('input'));
+  }
+}
+codeEditor.addEventListener('keydown', (e) => handleCodeTabKey(e, codeEditor));
+sourceEditor.addEventListener('keydown', (e) => handleCodeTabKey(e, sourceEditor));
+
+btnHtmlPreviewToggle.addEventListener('click', toggleSourceMode);
+btnHtmlOpenBrowser.addEventListener('click', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.filePath) {
+    invokeNative('openHtmlInBrowser', { path: tab.filePath }).catch(() => {});
+  }
+});
+
+// JSON Toolbar Actions
+document.getElementById('btn-json-format')!.addEventListener('click', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'json') return;
+  const res = formatJsonContent(codeEditor.value, 2);
+  if (!res.ok) {
+    showToast(res.error);
+    return;
+  }
+  codeEditor.value = res.output;
+  tab.content = res.output;
+  updateCodeGutterAndValidation(tab);
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+  showToast('JSON 已格式化');
+});
+
+document.getElementById('btn-json-minify')!.addEventListener('click', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'json') return;
+  const res = formatJsonContent(codeEditor.value, 0);
+  if (!res.ok) {
+    showToast(res.error);
+    return;
+  }
+  codeEditor.value = res.output;
+  tab.content = res.output;
+  updateCodeGutterAndValidation(tab);
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+  showToast('JSON 已压缩为单行');
+});
+
+const btnCodeCopyEl = document.getElementById('btn-code-copy') as HTMLButtonElement;
+btnCodeCopyEl.addEventListener('click', () => {
+  const full = getActiveCleanDocumentText();
+  const st = computeTextStats(full);
+  void copyTextWithFeedback(
+    full,
+    `已复制全文（${st.nonSpaceChars} 字 · ${st.lines} 行）`,
+    btnCodeCopyEl,
+    '📋 复制全文'
+  );
+});
+
+function toggleCodeHighlightPreview() {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'json' && tab.format !== 'code') return;
+  isCodeHighlightMode = !isCodeHighlightMode;
+  const btn = document.getElementById('btn-code-highlight-toggle')!;
+  btn.classList.toggle('active', isCodeHighlightMode);
+  if (isCodeHighlightMode) {
+    const lang = detectCodeLanguage(tab.filePath || tab.title).lang;
+    renderLowlightDom(codeEditor.value, lang, codePreviewBodyEl);
+    codeEditor.classList.add('hidden');
+    codePreviewEl.classList.remove('hidden');
+  } else {
+    codePreviewEl.classList.add('hidden');
+    codeEditor.classList.remove('hidden');
+    codeEditor.focus();
+  }
+  updateSelectionStatsUI();
+}
+document.getElementById('btn-code-highlight-toggle')!.addEventListener('click', toggleCodeHighlightPreview);
+document.getElementById('btn-code-wrap')!.addEventListener('click', () => {
+  void persistConfig({ ...config, wordWrap: !config.wordWrap });
+});
+
+// Settings modal (macOS Native Frosted Glass SettingsWindow)
+function renderActiveSettingsPane() {
+  document.querySelectorAll<HTMLButtonElement>('[data-cfg-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.cfgTab === settingsTab);
+  });
+  renderSettingsModal(settingsBodyEl, config, settingsTab, {
+    onChange: (next) => void persistConfig(next),
+    onOpenHistory: () => void openHistoryModal()
+  });
+}
+
 function openSettings() {
   settingsModalEl.classList.remove('hidden');
-  renderSettingsModal(settingsBodyEl, config, settingsTab, (next) => persistConfig(next));
+  syncPopOpenClass();
+  renderActiveSettingsPane();
 }
 document.getElementById('btn-settings')!.addEventListener('click', openSettings);
-document.getElementById('btn-close-settings')!.addEventListener('click', () => settingsModalEl.classList.add('hidden'));
+document.getElementById('btn-close-settings')!.addEventListener('click', () => {
+  settingsModalEl.classList.add('hidden');
+  syncPopOpenClass();
+});
 settingsModalEl.addEventListener('click', (e) => {
-  if (e.target === settingsModalEl) settingsModalEl.classList.add('hidden');
+  if (e.target === settingsModalEl) {
+    settingsModalEl.classList.add('hidden');
+    syncPopOpenClass();
+  }
 });
 document.querySelectorAll<HTMLButtonElement>('[data-cfg-tab]').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('[data-cfg-tab]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    settingsTab = btn.dataset.cfgTab as 'providers' | 'presets' | 'general';
-    renderSettingsModal(settingsBodyEl, config, settingsTab, (next) => persistConfig(next));
+    settingsTab = btn.dataset.cfgTab as SettingsTabId;
+    renderActiveSettingsPane();
   });
 });
 
-// Export popover
+// Export popover (escaped HTML title!)
 document.getElementById('btn-export')!.addEventListener('click', (e) => {
+  e.stopPropagation();
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
   exportPopEl.style.right = `${window.innerWidth - rect.right}px`;
   exportPopEl.style.top = `${rect.bottom + 6}px`;
   exportPopEl.classList.toggle('hidden');
+  syncPopOpenClass();
 });
 document.getElementById('btn-do-export-pdf')!.addEventListener('click', async () => {
   exportPopEl.classList.add('hidden');
-  await invokeNative('exportPDF', { title: (docTitleEl.textContent || 'document').replace(/\.md$/i, '') });
+  const baseTitle = (tabManager.getActiveTab().title || 'document').replace(/\.(md|markdown|txt|json)$/i, '');
+  await invokeNative('exportPDF', { title: baseTitle });
   showToast('PDF 导出完成');
 });
 document.getElementById('btn-do-export-html')!.addEventListener('click', async () => {
   exportPopEl.classList.add('hidden');
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${docTitleEl.textContent}</title><style>body{max-width:820px;margin:40px auto;padding:0 24px;font:15.5px/1.72 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#24292f}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d8dee4;padding:7px 12px}pre{background:#f6f8fa;padding:12px;border-radius:8px;overflow:auto}</style></head><body>${editor.getHTML()}</body></html>`;
-  await invokeNative('exportHTML', { title: (docTitleEl.textContent || 'document').replace(/\.md$/i, ''), html });
+  const tab = tabManager.getActiveTab();
+  const baseTitle = (tab.title || 'document').replace(/\.(md|markdown|txt|json)$/i, '');
+  const bodyHtml =
+    tab.format === 'markdown' && !tab.isSourceMode
+      ? editor.getHTML()
+      : `<pre>${escapeHtml(getActiveCleanDocumentText())}</pre>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(tab.title)}</title><style>body{max-width:820px;margin:40px auto;padding:0 24px;font:15.5px/1.72 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#24292f}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d8dee4;padding:7px 12px}pre{background:#f6f8fa;padding:12px;border-radius:8px;overflow:auto}</style></head><body>${bodyHtml}</body></html>`;
+  await invokeNative('exportHTML', { title: baseTitle, html });
   showToast('HTML 导出完成');
 });
 
-// Find & Replace
+// ── Complete Find & Replace Bar (⌘F) Across All Formats ──
 const findBarEl = document.getElementById('ml-find-bar')!;
 const findInput = document.getElementById('find-input') as HTMLInputElement;
 const replaceInput = document.getElementById('replace-input') as HTMLInputElement;
-document.getElementById('btn-search')!.addEventListener('click', () => {
-  findBarEl.classList.toggle('hidden');
-  if (!findBarEl.classList.contains('hidden')) findInput.focus();
-});
-document.getElementById('btn-find-close')!.addEventListener('click', () => findBarEl.classList.add('hidden'));
-document.getElementById('btn-find-next')!.addEventListener('click', () => {
-  if (findInput.value) (window as unknown as { find: (q: string) => boolean }).find(findInput.value);
-});
-document.getElementById('btn-replace-one')!.addEventListener('click', () => {
+const findStatEl = document.getElementById('find-stat')!;
+
+function recomputeFindMatches() {
+  const q = findInput.value;
+  findMatches = [];
+  findActiveIdx = -1;
+  if (!q) {
+    findStatEl.textContent = '0/0';
+    return;
+  }
+  const haystack = getActiveCleanDocumentText();
+  const lowerH = haystack.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  let idx = 0;
+  while (idx <= lowerH.length - lowerQ.length) {
+    const found = lowerH.indexOf(lowerQ, idx);
+    if (found < 0) break;
+    findMatches.push({ start: found, end: found + q.length });
+    idx = found + Math.max(1, q.length);
+  }
+  if (findMatches.length > 0) {
+    findActiveIdx = 0;
+    findStatEl.textContent = `1/${findMatches.length}`;
+  } else {
+    findStatEl.textContent = '0/0';
+  }
+}
+
+function stepFindMatch(delta: 1 | -1) {
   const q = findInput.value;
   if (!q) return;
-  const md = getCleanMarkdown();
-  if (md.includes(q)) {
-    const next = md.replace(q, replaceInput.value);
-    if (isSourceMode) sourceEditor.value = next;
-    else editor.commands.setContent(next, true);
-    setDirty(true);
+  if (!findMatches.length) recomputeFindMatches();
+  if (!findMatches.length) return;
+
+  findActiveIdx = (findActiveIdx + delta + findMatches.length) % findMatches.length;
+  findStatEl.textContent = `${findActiveIdx + 1}/${findMatches.length}`;
+
+  const tab = tabManager.getActiveTab();
+  const match = findMatches[findActiveIdx];
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const winFind = window as unknown as {
+      find?: (s: string, caseSens?: boolean, backwards?: boolean, wrap?: boolean) => boolean;
+    };
+    winFind.find?.(q, false, delta < 0, true);
+  } else {
+    const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    if (isCodeHighlightMode) toggleCodeHighlightPreview();
+    ta.focus();
+    ta.setSelectionRange(match.start, match.end);
+  }
+}
+
+function performFindReplace(all: boolean) {
+  const q = findInput.value;
+  if (!q) return;
+  const replacement = replaceInput.value;
+  const tab = tabManager.getActiveTab();
+
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    // Replace only within body so YAML Frontmatter stays intact
+    const body = getRichEditorBodyMarkdown();
+    if (!body.includes(q)) {
+      showToast('未找到匹配内容');
+      return;
+    }
+    const nextBody = all ? body.split(q).join(replacement) : body.replace(q, replacement);
+    tab.content = nextBody;
+    editor.commands.setContent(protectPseudoXmlTags(nextBody), false);
+    restoreAnnotationsInEditor(editor, tab.annotations);
+  } else {
+    const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    if (!ta.value.includes(q)) {
+      showToast('未找到匹配内容');
+      return;
+    }
+    ta.value = all ? ta.value.split(q).join(replacement) : ta.value.replace(q, replacement);
+    if (tab.format === 'markdown') {
+      const fm = extractFrontmatter(ta.value);
+      tab.frontmatter = fm.frontmatter;
+      tab.content = fm.body;
+    } else {
+      tab.content = ta.value;
+      updateCodeGutterAndValidation(tab);
+    }
+  }
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+  recomputeFindMatches();
+}
+
+findInput.addEventListener('input', recomputeFindMatches);
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    stepFindMatch(e.shiftKey ? -1 : 1);
+  } else if (e.key === 'Escape') {
+    findBarEl.classList.add('hidden');
   }
 });
+document.getElementById('btn-search')!.addEventListener('click', () => {
+  findBarEl.classList.toggle('hidden');
+  if (!findBarEl.classList.contains('hidden')) {
+    recomputeFindMatches();
+    findInput.focus();
+    findInput.select();
+  }
+});
+document.getElementById('btn-find-close')!.addEventListener('click', () => findBarEl.classList.add('hidden'));
+document.getElementById('btn-find-prev')!.addEventListener('click', () => stepFindMatch(-1));
+document.getElementById('btn-find-next')!.addEventListener('click', () => stepFindMatch(1));
+document.getElementById('btn-replace-one')!.addEventListener('click', () => performFindReplace(false));
+document.getElementById('btn-replace-all')!.addEventListener('click', () => performFindReplace(true));
 
-// Document Copilot
+// ── Document Copilot ──
 const copMsgsEl = document.getElementById('copilot-msgs')!;
 const copInputEl = document.getElementById('copilot-input') as HTMLTextAreaElement;
 const copModelSel = document.getElementById('copilot-model-select') as HTMLSelectElement;
-copModelSel.addEventListener('change', () => persistConfig({ ...config, activeModelId: copModelSel.value }));
+copModelSel.addEventListener('change', () => void persistConfig({ ...config, activeModelId: copModelSel.value }));
 
 function sendCopilotMessage(question: string) {
   const q = question.trim();
   if (!q) return;
   const provider = resolveProvider(config, copModelSel.value);
   if (!provider) return showToast('请先配置模型');
+
+  const tab = tabManager.getActiveTab();
+  const originTabId = tab.id;
 
   const userDiv = document.createElement('div');
   userDiv.className = 'ml-chat-msg user';
@@ -971,8 +2640,14 @@ function sendCopilotMessage(question: string) {
   streamChat(
     provider,
     [
-      { role: 'system', content: '你是嵌入在 Markdown 编辑器 MarkLite 中的文档助手。请基于当前文档内容精准回答，必要时输出可直接插入的 Markdown。' },
-      { role: 'user', content: `【当前文档】\n${getCleanMarkdown().slice(0, 12000)}\n\n【用户问题】\n${q}` }
+      {
+        role: 'system',
+        content: '你是嵌入在多格式文档工作台 MarkLite 中的助手。请基于当前标签页内容（Markdown / JSON / TXT）精准回答，必要时输出规范 Markdown。'
+      },
+      {
+        role: 'user',
+        content: `【当前文档：${tab.title} (${tab.format.toUpperCase()})】\n${getActiveCleanDocumentText().slice(0, 14000)}\n\n【用户问题】\n${q}`
+      }
     ],
     {
       onChunk: (d) => {
@@ -984,11 +2659,26 @@ function sendCopilotMessage(question: string) {
         const bar = document.createElement('div');
         bar.style.marginTop = '6px';
         const btn = document.createElement('button');
+        btn.type = 'button';
         btn.className = 'ml-mini-btn';
-        btn.textContent = '插入正文末尾';
+        btn.textContent = '插入文档末尾';
         btn.addEventListener('click', () => {
-          editor.chain().focus('end').insertContent(`\n\n${acc}\n`).run();
-          showToast('已插入正文末尾');
+          if (tabManager.getTabById(originTabId) && tabManager.getActiveTab().id !== originTabId) {
+            switchToTab(originTabId);
+          }
+          const cur = tabManager.getActiveTab();
+          if (cur.format === 'markdown' && !cur.isSourceMode) {
+            applyAiMarkdownOutputToRichEditor(acc, 'insert_below', null, cur);
+            cur.content = getRichEditorBodyMarkdown();
+            markTabDirty(cur, true);
+          } else {
+            const ta = cur.format === 'markdown' ? sourceEditor : codeEditor;
+            ta.value = `${ta.value.replace(/\s+$/, '')}\n\n${acc.trim()}\n`;
+            cur.content = ta.value;
+            if (cur.format !== 'markdown') updateCodeGutterAndValidation(cur);
+            markTabDirty(cur, true);
+          }
+          showToast('已插入文档末尾');
         });
         bar.appendChild(btn);
         aiDiv.appendChild(bar);
@@ -1015,104 +2705,765 @@ document.querySelectorAll<HTMLButtonElement>('[data-cop-q]').forEach(btn => {
   btn.addEventListener('click', () => sendCopilotMessage(btn.dataset.copQ!));
 });
 
-// ⌘+Click opens external links in default browser; Paste screenshot auto-saves to ./assets/
+// ⌘+Click opens external HTTP(S) links safely; Paste screenshot auto-saves to ./assets/
 editorMount.addEventListener('click', (e) => {
   if (!e.metaKey && !e.ctrlKey) return;
   const link = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null;
-  if (link?.href && /^https?:/i.test(link.href)) {
+  if (link?.href && isSafeExternalUrl(link.href)) {
     e.preventDefault();
-    invokeNative('openExternal', { url: link.href }).catch(() => window.open(link.href, '_blank'));
+    invokeNative('openExternal', { url: link.href }).catch(() => window.open(link.href, '_blank', 'noopener,noreferrer'));
   }
 });
 
-editorMount.addEventListener('paste', (e) => {
-  const items = e.clipboardData?.items;
-  if (!items || !currentDirPath || !isNative()) return;
-  for (const item of Array.from(items)) {
-    if (item.type.startsWith('image/')) {
-      const file = item.getAsFile();
-      if (!file) continue;
-      e.preventDefault();
-      const reader = new FileReader();
-      reader.onload = async () => {
+// ── Full-Scenario Image Paste & Drag-Drop (Drafts, Saved Files, WYSIWYG, Source & Finder Copy) ──
+function insertImageMarkdownIntoActiveEditor(relPath: string, altText = 'image') {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'markdown') {
+    showToast('当前不是 Markdown 标签页，已跳过插图');
+    return;
+  }
+  if (!tab.isSourceMode) {
+    // Collapse any active NodeSelection (e.g., previously inserted image) to `to` so consecutive drops/pastes append cleanly!
+    const { to, empty } = editor.state.selection;
+    if (!empty) {
+      editor.commands.setTextSelection(to);
+    }
+    editor
+      .chain()
+      .focus()
+      .insertContent({ type: 'image', attrs: { src: relPath, alt: altText } })
+      .run();
+    const afterPos = Math.min(editor.state.selection.to, editor.state.doc.content.size);
+    editor.commands.setTextSelection(afterPos);
+    tab.content = getRichEditorBodyMarkdown();
+  } else {
+    const start = sourceEditor.selectionStart || 0;
+    const end = sourceEditor.selectionEnd || 0;
+    const val = sourceEditor.value;
+    const mdSyntax = `![${altText}](${relPath})`;
+    sourceEditor.value = val.slice(0, start) + mdSyntax + val.slice(end);
+    const nextCursor = start + mdSyntax.length;
+    sourceEditor.setSelectionRange(nextCursor, nextCursor);
+    const parsed = extractFrontmatter(sourceEditor.value);
+    tab.frontmatter = parsed.frontmatter;
+    tab.content = parsed.body;
+  }
+  tab.isWelcome = false;
+  markTabDirty(tab, true);
+  updateStatsAndOutline();
+}
+
+async function handleImageFilePasteOrBlob(file: File, targetDir: string) {
+  return new Promise<boolean>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
         const dataUrl = String(reader.result || '');
         const base64 = dataUrl.split(',')[1];
-        const ext = item.type.includes('jpeg') ? 'jpg' : 'png';
-        if (!base64 || !currentDirPath) return;
-        const saved = await invokeNative<{ relPath?: string; absPath?: string }>('saveImage', {
-          dir: currentDirPath,
+        const mime = file.type.toLowerCase();
+        const ext = mime.includes('jpeg') || mime.includes('jpg')
+          ? 'jpg'
+          : mime.includes('webp')
+            ? 'webp'
+            : mime.includes('gif')
+              ? 'gif'
+              : mime.includes('svg')
+                ? 'svg'
+                : 'png';
+        if (!base64) {
+          resolve(false);
+          return;
+        }
+        const saved = await invokeNative<{ relPath?: string; isDraft?: boolean }>('saveImage', {
+          dir: targetDir,
           base64,
           ext
         });
         if (saved?.relPath) {
-          editor.chain().focus().setImage({ src: saved.relPath }).run();
-          window.setTimeout(resolveLocalImagesInDOM, 60);
-          showToast(`图片已保存到 ${saved.relPath}`);
+          if (!isNative()) {
+            registerBrowserImagePreview(saved.relPath, dataUrl);
+          }
+          insertImageMarkdownIntoActiveEditor(saved.relPath);
+          showToast(
+            saved.isDraft
+              ? '图片已暂存至草稿库（首次 ⌘S 保存文档时将自动迁入同级 ./assets/）'
+              : `图片已保存到 ${saved.relPath}`
+          );
+          resolve(true);
+          return;
         }
-      };
-      reader.readAsDataURL(file);
+      } catch { /* fall through */ }
+      resolve(false);
+    };
+    reader.onerror = () => resolve(false);
+    reader.readAsDataURL(file);
+  });
+}
+
+function handleMarkdownPasteEvent(e: ClipboardEvent) {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'markdown') return;
+  const targetDir = tab.dirPath || '';
+  const dt = e.clipboardData;
+  if (!dt) return;
+
+  // 1. Direct image bitmap / file items from system screenshot, WeChat, or browser copy
+  const items = Array.from(dt.items || []);
+  const imgItem = items.find(it => it.type.startsWith('image/'));
+  if (imgItem) {
+    const file = imgItem.getAsFile();
+    if (file) {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleImageFilePasteOrBlob(file, targetDir);
       return;
     }
   }
+
+  const files = Array.from(dt.files || []);
+  const imgFile = files.find(f => /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(f.name) || f.type.startsWith('image/'));
+  if (imgFile) {
+    e.preventDefault();
+    e.stopPropagation();
+    void handleImageFilePasteOrBlob(imgFile, targetDir);
+    return;
+  }
+
+  // 2. macOS Finder ⌘C on a local .png/.jpg file: clipboard holds file URL without text/plain or with filename only
+  const hasPlainText = dt.types.includes('text/plain') && Boolean(dt.getData('text/plain'));
+  const hasHtml = dt.types.includes('text/html') && Boolean(dt.getData('text/html'));
+  if (isNative() && !hasHtml && (!hasPlainText || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(dt.getData('text/plain').trim()))) {
+    e.preventDefault();
+    e.stopPropagation();
+    void (async () => {
+      const clipRes = await invokeNative<{ found?: boolean; relPath?: string; isDraft?: boolean }>('readClipboardImage', {
+        dir: targetDir
+      }).catch((): { found?: boolean; relPath?: string; isDraft?: boolean } => ({ found: false }));
+      if (clipRes?.found && clipRes.relPath) {
+        insertImageMarkdownIntoActiveEditor(clipRes.relPath);
+        showToast(
+          clipRes.isDraft
+            ? '图片已暂存至草稿库（首次保存文档时自动迁入 ./assets/）'
+            : `图片已拷入 ${clipRes.relPath}`
+        );
+      } else if (hasPlainText) {
+        const plain = dt.getData('text/plain');
+        if (!tab.isSourceMode) {
+          editor.commands.insertContent(plain);
+        } else {
+          const s = sourceEditor.selectionStart || 0;
+          const end = sourceEditor.selectionEnd || 0;
+          sourceEditor.value = sourceEditor.value.slice(0, s) + plain + sourceEditor.value.slice(end);
+          sourceEditor.dispatchEvent(new Event('input'));
+        }
+      }
+    })();
+  }
+}
+
+// Capture phase (`true`) ensures image paste runs BEFORE ProseMirror's internal paste handler swallows it!
+editorMount.addEventListener('paste', handleMarkdownPasteEvent, true);
+sourceEditor.addEventListener('paste', handleMarkdownPasteEvent, true);
+
+// ── Version History & Lossless Rollback Workbench (⌘Y) ──
+const historyModalEl = document.getElementById('ml-history-modal')!;
+const historyDocNameEl = document.getElementById('history-doc-name')!;
+const historyNoteInputEl = document.getElementById('history-note-input') as HTMLInputElement;
+const historyListEl = document.getElementById('history-list')!;
+const historySummaryEl = document.getElementById('history-diff-summary')!;
+const historyDiffViewEl = document.getElementById('history-diff-view')!;
+const historyRestoreBtn = document.getElementById('btn-history-restore') as HTMLButtonElement;
+const historyOpenTabBtn = document.getElementById('btn-history-open-tab') as HTMLButtonElement;
+
+let selectedSnapshotId: string | null = null;
+let historyPreviewMode: 'diff' | 'raw' = 'diff';
+
+async function openHistoryModal() {
+  captureActiveTabSnapshot();
+  const tab = tabManager.getActiveTab();
+  historyDocNameEl.textContent = tab.filePath ? `${tab.title} (${formatShortDirPath(tab.dirPath || '')})` : `${tab.title} (草稿)`;
+  historyNoteInputEl.value = '';
+  historyModalEl.classList.remove('hidden');
+  syncPopOpenClass();
+
+  const snapshots = await loadTabSnapshots(tab);
+  selectedSnapshotId = snapshots[0]?.id ?? null;
+  renderHistoryModalContent(tab, snapshots);
+}
+
+function closeHistoryModal() {
+  historyModalEl.classList.add('hidden');
+  syncPopOpenClass();
+}
+
+function renderHistoryModalContent(tab: TabSession, snapshots: VersionSnapshot[]) {
+  historyListEl.innerHTML = '';
+  historyDiffViewEl.innerHTML = '';
+
+  const hasSelection = Boolean(selectedSnapshotId && snapshots.some(s => s.id === selectedSnapshotId));
+  if (!hasSelection && snapshots.length > 0) {
+    selectedSnapshotId = snapshots[0].id;
+  }
+
+  historyRestoreBtn.disabled = snapshots.length === 0;
+  historyOpenTabBtn.disabled = snapshots.length === 0;
+
+  if (snapshots.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ml-empty-hint';
+    empty.textContent = '暂无历史快照。点击右上角「📌 保存当前版本」或按 ⌘S 保存即可创建版本点。';
+    historyListEl.appendChild(empty);
+    historySummaryEl.textContent = '当前尚未产生历史快照';
+    return;
+  }
+
+  snapshots.forEach((snap) => {
+    const item = document.createElement('div');
+    item.className = `ml-hist-item ${snap.id === selectedSnapshotId ? 'active' : ''}`;
+    item.dataset.snapId = snap.id;
+
+    const top = document.createElement('div');
+    top.className = 'ml-hist-item-top';
+
+    const reasonSpan = document.createElement('span');
+    reasonSpan.className = `ml-hist-reason ${snap.pinned ? 'pinned' : ''}`;
+    reasonSpan.textContent = reasonBadgeLabel(snap.reason);
+
+    const ops = document.createElement('div');
+    ops.className = 'ml-hist-item-ops';
+
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = `ml-hist-icon-btn ${snap.pinned ? 'starred' : ''}`;
+    pinBtn.title = snap.pinned ? '已锁定（永不自动清理）' : '加星锁定此版本';
+    pinBtn.textContent = snap.pinned ? '★' : '☆';
+    pinBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const key = getHistoryKeyForTab(tab);
+      const next = toggleSnapshotPin(snapshots, snap.id);
+      historyCache.set(key, next);
+      await invokeNative('saveVersionHistory', { key, snapshots: next }).catch(() => {});
+      renderHistoryModalContent(tab, next);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'ml-hist-icon-btn';
+    delBtn.title = '删除此快照';
+    delBtn.textContent = '✕';
+    delBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const key = getHistoryKeyForTab(tab);
+      const next = snapshots.filter(s => s.id !== snap.id);
+      historyCache.set(key, next);
+      await invokeNative('saveVersionHistory', { key, snapshots: next }).catch(() => {});
+      void refreshHistoryBadge(tab);
+      renderHistoryModalContent(tab, next);
+    });
+
+    ops.appendChild(pinBtn);
+    ops.appendChild(delBtn);
+    top.appendChild(reasonSpan);
+    top.appendChild(ops);
+
+    const timeRow = document.createElement('div');
+    timeRow.className = 'ml-hist-time';
+    const tsSpan = document.createElement('span');
+    tsSpan.textContent = snap.createdAt;
+    const deltaSpan = document.createElement('span');
+    deltaSpan.className = `ml-hist-delta ${snap.deltaWords > 0 ? 'plus' : snap.deltaWords < 0 ? 'minus' : ''}`;
+    deltaSpan.textContent =
+      snap.deltaWords > 0
+        ? `+${snap.deltaWords} 字 (${snap.wordCount})`
+        : snap.deltaWords < 0
+          ? `${snap.deltaWords} 字 (${snap.wordCount})`
+          : `${snap.wordCount} 字`;
+    timeRow.appendChild(tsSpan);
+    timeRow.appendChild(deltaSpan);
+
+    item.appendChild(top);
+    item.appendChild(timeRow);
+
+    if (snap.label) {
+      const note = document.createElement('div');
+      note.className = 'ml-hist-note';
+      note.textContent = `📝 ${snap.label}`;
+      item.appendChild(note);
+    }
+
+    item.addEventListener('click', () => {
+      selectedSnapshotId = snap.id;
+      renderHistoryModalContent(tab, snapshots);
+    });
+
+    historyListEl.appendChild(item);
+  });
+
+  const activeSnap = snapshots.find(s => s.id === selectedSnapshotId) || snapshots[0];
+  renderSnapshotPreviewPane(tab, activeSnap);
+}
+
+function renderSnapshotPreviewPane(_tab: TabSession, snap: VersionSnapshot) {
+  historyDiffViewEl.innerHTML = '';
+  const currentLiveText = getActiveCleanDocumentText();
+
+  if (historyPreviewMode === 'raw') {
+    historySummaryEl.textContent = `正在预览该版本完整原文（${snap.createdAt} · 共 ${snap.wordCount} 字）`;
+    const lines = snap.content.split('\n');
+    lines.forEach((ln, i) => {
+      const row = document.createElement('div');
+      row.className = 'ml-diff-row';
+      const num = document.createElement('span');
+      num.className = 'ml-diff-ln';
+      num.textContent = String(i + 1);
+      const txt = document.createElement('span');
+      txt.className = 'ml-diff-txt';
+      txt.textContent = ln || ' ';
+      row.appendChild(num);
+      row.appendChild(txt);
+      historyDiffViewEl.appendChild(row);
+    });
+    return;
+  }
+
+  // Diff direction: currentLiveText -> snap.content (shows what restoring to this version will add/remove!)
+  const diff = computeLineDiff(currentLiveText, snap.content);
+  if (diff.identical) {
+    historySummaryEl.textContent = `该历史版本（${snap.createdAt}）与当前编辑器内容完全一致`;
+  } else {
+    historySummaryEl.textContent = `对比当前版本 → 回退到该版将恢复 +${diff.added} 行 / 移除 -${diff.removed} 行`;
+  }
+
+  diff.lines.forEach((dl) => {
+    const row = document.createElement('div');
+    row.className = `ml-diff-row ${dl.type === 'add' ? 'add' : dl.type === 'del' ? 'del' : ''}`;
+
+    const num = document.createElement('span');
+    num.className = 'ml-diff-ln';
+    num.textContent = String(dl.newLine ?? dl.oldLine ?? '');
+
+    const sign = document.createElement('span');
+    sign.className = 'ml-diff-sign';
+    sign.textContent = dl.type === 'add' ? '+' : dl.type === 'del' ? '-' : ' ';
+
+    const txt = document.createElement('span');
+    txt.className = 'ml-diff-txt';
+    txt.textContent = dl.text || ' ';
+
+    row.appendChild(num);
+    row.appendChild(sign);
+    row.appendChild(txt);
+    historyDiffViewEl.appendChild(row);
+  });
+}
+
+document.getElementById('btn-history')!.addEventListener('click', () => void openHistoryModal());
+document.getElementById('btn-close-history')!.addEventListener('click', closeHistoryModal);
+historyModalEl.addEventListener('click', (e) => {
+  if (e.target === historyModalEl) closeHistoryModal();
 });
 
-// ── Global macOS Keyboard Shortcuts ──
+document.querySelectorAll<HTMLButtonElement>('[data-hist-view]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    document.querySelectorAll('[data-hist-view]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    historyPreviewMode = btn.dataset.histView as 'diff' | 'raw';
+    const tab = tabManager.getActiveTab();
+    const snaps = await loadTabSnapshots(tab);
+    renderHistoryModalContent(tab, snaps);
+  });
+});
+
+document.getElementById('btn-save-milestone')!.addEventListener('click', async () => {
+  captureActiveTabSnapshot();
+  const tab = tabManager.getActiveTab();
+  const note = historyNoteInputEl.value.trim();
+  await recordVersionSnapshotForTab(tab, 'milestone', {
+    explicitContent: getActiveCleanDocumentText(),
+    label: note || '手动保存版本点',
+    pinned: true
+  });
+  historyNoteInputEl.value = '';
+  const snaps = await loadTabSnapshots(tab);
+  selectedSnapshotId = snaps[0]?.id ?? null;
+  renderHistoryModalContent(tab, snaps);
+  showToast('已保存并锁定当前版本');
+});
+
+historyNoteInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    document.getElementById('btn-save-milestone')!.click();
+  }
+});
+
+historyOpenTabBtn.addEventListener('click', async () => {
+  const tab = tabManager.getActiveTab();
+  const snaps = await loadTabSnapshots(tab);
+  const target = snaps.find(s => s.id === selectedSnapshotId);
+  if (!target) return;
+  closeHistoryModal();
+
+  captureActiveTabSnapshot();
+  const extMatch = tab.title.match(/\.[^.]+$/);
+  const ext = extMatch ? extMatch[0] : '.md';
+  const baseName = tab.title.replace(/\.[^.]+$/, '');
+  const snapTime = target.createdAt.slice(11, 16).replace(':', '');
+  const nextTab = tabManager.createNewTab({
+    format: tab.format,
+    title: `${baseName}@${snapTime}${ext}`,
+    rawContent: target.content,
+    dirPath: tab.dirPath
+  });
+  nextTab.annotations = target.annotations.map(a => ({ ...a }));
+  mountActiveTabIntoEditors();
+  scheduleSessionPersist();
+  showToast(`已在新标签页打开历史版本 (${target.createdAt})`);
+});
+
+historyRestoreBtn.addEventListener('click', async () => {
+  const tab = tabManager.getActiveTab();
+  const snaps = await loadTabSnapshots(tab);
+  const target = snaps.find(s => s.id === selectedSnapshotId);
+  if (!target) return;
+
+  // Lossless safeguard: backup current live state before applying rollback!
+  const currentLive = getActiveCleanDocumentText();
+  if (currentLive !== target.content) {
+    await recordVersionSnapshotForTab(tab, 'before_restore', {
+      explicitContent: currentLive
+    });
+  }
+
+  if (tab.format === 'markdown') {
+    const fm = extractFrontmatter(target.content);
+    tab.frontmatter = fm.frontmatter;
+    tab.content = fm.body;
+  } else {
+    tab.content = target.content;
+  }
+  tab.annotations = target.annotations.map(a => ({ ...a }));
+  tab.isWelcome = false;
+
+  closeHistoryModal();
+  mountActiveTabIntoEditors();
+  markTabDirty(tab, true);
+  if (tab.filePath) {
+    await saveTabToDisk(tab, true).catch(() => {});
+  }
+  showToast(`已无损回退到 ${target.createdAt} 版本（原内容已自动备份）`);
+});
+
+// ── Global macOS & Multi-Tab Keyboard Shortcuts ──
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (!settingsModalEl.classList.contains('hidden')) {
+      e.preventDefault();
+      settingsModalEl.classList.add('hidden');
+      syncPopOpenClass();
+      return;
+    }
+    if (!historyModalEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeHistoryModal();
+      return;
+    }
+  }
+
+  // Ctrl+Tab / Ctrl+Shift+Tab switches tabs like Notepad++ & Chrome
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
+    e.preventDefault();
+    captureActiveTabSnapshot();
+    tabManager.activateAdjacentTab(e.shiftKey ? -1 : 1);
+    mountActiveTabIntoEditors();
+    scheduleSessionPersist();
+    return;
+  }
+
   const meta = e.metaKey || e.ctrlKey;
   if (!meta) return;
   const k = e.key.toLowerCase();
-  // In native macOS app, ⌘S/⌘O/⌘N/⌘//⌘, are handled by NSMenu to avoid double-triggering
-  if (!isNative()) {
-    if (k === 's') { e.preventDefault(); saveCurrentFile(); return; }
-    if (k === 'o') { e.preventDefault(); document.getElementById('btn-open')!.click(); return; }
-    if (k === 'n') { e.preventDefault(); document.getElementById('btn-new')!.click(); return; }
-    if (k === '/') { e.preventDefault(); toggleSourceMode(); return; }
-    if (k === ',') { e.preventDefault(); openSettings(); return; }
+
+  // Cmd+1 .. Cmd+9 jumps directly to tab 1..9
+  if (!e.shiftKey && !e.altKey && /^[1-9]$/.test(k)) {
+    const idx = Number(k) - 1;
+    if (idx < tabManager.getTabs().length) {
+      e.preventDefault();
+      switchToTab(tabManager.getTabs()[idx].id);
+    }
+    return;
   }
-  if (k === 'f' && !e.shiftKey) { e.preventDefault(); findBarEl.classList.remove('hidden'); findInput.focus(); }
-  else if (k === 'f' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-focus')!.click(); }
+
+  // In browser/Vite mode, handle menu shortcuts directly (in native app, NSMenu dispatches menuAction)
+  if (!isNative()) {
+    if (k === 's') { e.preventDefault(); void saveCurrentFile(); return; }
+    if (k === 'o') { e.preventDefault(); document.getElementById('btn-open')!.click(); return; }
+    if (k === 'n' || (k === 't' && !e.shiftKey)) { e.preventDefault(); createNewDocumentTab('markdown'); return; }
+    if (k === 'w' && !e.shiftKey) { e.preventDefault(); void requestCloseTab(tabManager.getActiveTab().id); return; }
+    if (k === '/') { e.preventDefault(); toggleSourceMode(); return; }
+    if (k === 'y' && !e.shiftKey) { e.preventDefault(); void openHistoryModal(); return; }
+    if (k === ',') { e.preventDefault(); openSettings(); return; }
+    if (e.shiftKey && (e.key === '[' || e.key === '{')) {
+      e.preventDefault();
+      captureActiveTabSnapshot();
+      tabManager.activateAdjacentTab(-1);
+      mountActiveTabIntoEditors();
+      return;
+    }
+    if (e.shiftKey && (e.key === ']' || e.key === '}')) {
+      e.preventDefault();
+      captureActiveTabSnapshot();
+      tabManager.activateAdjacentTab(1);
+      mountActiveTabIntoEditors();
+      return;
+    }
+  }
+
+  if (k === 'f' && !e.shiftKey) {
+    e.preventDefault();
+    findBarEl.classList.remove('hidden');
+    recomputeFindMatches();
+    findInput.focus();
+    findInput.select();
+  } else if (k === 'f' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-focus')!.click(); }
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }
   else if (k === 'r' && e.shiftKey) { e.preventDefault(); applyAnnotation('red'); }
   else if (k === 'b' && e.shiftKey) { e.preventDefault(); applyAnnotation('blue'); }
   else if (k === 'h' && e.shiftKey) { e.preventDefault(); applyAnnotation('yellow'); }
   else if (k === 'u' && e.shiftKey) { e.preventDefault(); applyAnnotation('underline'); }
-  else if (k === 'm' && e.shiftKey) {
-    e.preventDefault();
-    openAnnotationComposer('comment');
-  }
-  else if (k === 't' && e.shiftKey) {
-    e.preventDefault();
-    openAnnotationComposer('tag');
-  }
+  else if (k === 'm' && e.shiftKey) { e.preventDefault(); openAnnotationComposer('comment'); }
+  else if (k === 't' && e.shiftKey) { e.preventDefault(); openAnnotationComposer('tag'); }
   else if (k === 'e' && e.shiftKey) { e.preventDefault(); applyAnnotation('explain'); }
+  else if (k === 'c' && e.shiftKey) {
+    const mdSel = getSelectedCleanMarkdown();
+    if (mdSel) {
+      e.preventDefault();
+      const st = computeTextStats(mdSel);
+      void copyTextWithFeedback(mdSel, `已复制为 Markdown（${st.nonSpaceChars} 字）`);
+    }
+  }
   else if (k === 'd' && !e.shiftKey) { e.preventDefault(); applyAnnotation('bookmark'); }
 });
 
-// Listen for native openFile events (e.g., double-clicking a .md file in Finder!)
+// ── Native Lifecycle, Drag-and-Drop & Window Close Protection ──
 onNativeEvent('openFile', (payload) => {
   const { path } = payload as { path: string };
-  if (path) openFileAtPath(path);
+  if (path) void openFileAtPath(path, true);
 });
+
+onNativeEvent('openFolder', (payload) => {
+  const { path } = payload as { path: string };
+  if (path) {
+    sidebarEl.classList.remove('collapsed');
+    document.getElementById('btn-sidebar')!.classList.add('active');
+    document.querySelector<HTMLButtonElement>('[data-side-tab="files"]')?.click();
+    void refreshFileTree(path);
+    scheduleSessionPersist();
+  }
+});
+
+onNativeEvent('dragHover', (payload) => {
+  const { active } = payload as { active?: boolean };
+  dropOverlayEl.classList.toggle('hidden', !active);
+});
+
+onNativeEvent('dropImage', (payload) => {
+  const { path } = payload as { path: string };
+  if (!path) return;
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'markdown') {
+    showToast('请先切换到 Markdown 标签页再拖入图片');
+    return;
+  }
+  void (async () => {
+    try {
+      const imported = await invokeNative<{ relPath?: string; isDraft?: boolean }>('importExternalImage', {
+        sourcePath: path,
+        dir: tab.dirPath || ''
+      });
+      if (imported?.relPath) {
+        insertImageMarkdownIntoActiveEditor(imported.relPath);
+        showToast(
+          imported.isDraft
+            ? '拖入图片已暂存至草稿库（首次保存文档时自动迁入 ./assets/）'
+            : `图片已拷入并插入：${imported.relPath}`
+        );
+      }
+    } catch (err) {
+      showToast(`导入图片失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  })();
+});
+
+// HTML5 File Drag & Drop fallback for browser / Vite mode (supports both docs & images!)
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!isNative()) dropOverlayEl.classList.remove('hidden');
+  }
+});
+window.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) dropOverlayEl.classList.add('hidden');
+});
+window.addEventListener('drop', async (e) => {
+  dropOverlayEl.classList.add('hidden');
+  if (isNative()) return; // Handled natively with full disk paths by MarkLiteWebView
+  const files = e.dataTransfer?.files;
+  if (!files || !files.length) return;
+  e.preventDefault();
+  for (const file of Array.from(files)) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(file.name)) {
+      const tab = tabManager.getActiveTab();
+      if (tab.format === 'markdown') {
+        await handleImageFilePasteOrBlob(file, tab.dirPath || '');
+      }
+      continue;
+    }
+    const fmt = detectDocFormat(file.name);
+    if (fmt === 'unsupported') {
+      showToast(`暂不支持该格式：${file.name}`);
+      continue;
+    }
+    const text = await file.text();
+    captureActiveTabSnapshot();
+    tabManager.createNewTab({ format: fmt, title: file.name, rawContent: text });
+    mountActiveTabIntoEditors();
+  }
+  scheduleSessionPersist();
+});
+
 onNativeEvent('menuAction', (payload) => {
   const { action } = payload as { action: string };
-  if (action === 'save') saveCurrentFile();
+  if (action === 'save') void saveCurrentFile();
+  else if (action === 'history') void openHistoryModal();
   else if (action === 'open') document.getElementById('btn-open')!.click();
-  else if (action === 'new') document.getElementById('btn-new')!.click();
-  else if (action === 'toggleSource') toggleSourceMode();
+  else if (action === 'new' || action === 'newTab') createNewDocumentTab('markdown');
+  else if (action === 'closeTab') {
+    const tabs = tabManager.getTabs();
+    const active = tabManager.getActiveTab();
+    if (tabs.length === 1 && !active.filePath && !active.isDirty) {
+      void handleWindowCloseRequest();
+    } else {
+      void requestCloseTab(active.id);
+    }
+  } else if (action === 'prevTab') {
+    captureActiveTabSnapshot();
+    tabManager.activateAdjacentTab(-1);
+    mountActiveTabIntoEditors();
+    scheduleSessionPersist();
+  } else if (action === 'nextTab') {
+    captureActiveTabSnapshot();
+    tabManager.activateAdjacentTab(1);
+    mountActiveTabIntoEditors();
+    scheduleSessionPersist();
+  } else if (action === 'toggleSource') toggleSourceMode();
   else if (action === 'settings') openSettings();
   else if (action === 'exportPDF') document.getElementById('btn-do-export-pdf')!.click();
 });
 
-// Bootstrap
+async function handleWindowCloseRequest() {
+  captureActiveTabSnapshot();
+  // Flush any dirty disk-backed tabs
+  for (const t of tabManager.getTabs()) {
+    if (t.filePath && t.isDirty) {
+      if (t.format !== 'json' || validateJsonContent(t.content).valid) {
+        await saveTabToDisk(t, true).catch(() => {});
+      }
+    }
+  }
+  // Persist full session (including untitled drafts!) to session.json so nothing is lost on reopen
+  const session = tabManager.toPersistedSession(currentDirPath);
+  await invokeNative('saveSession', { session }).catch(() => {});
+  await invokeNative('confirmCloseWindow').catch(() => {});
+}
+
+onNativeEvent('requestWindowClose', () => {
+  void handleWindowCloseRequest();
+});
+
+async function restorePreviousSession() {
+  try {
+    const saved = await invokeNative<Partial<PersistedSession>>('loadSession');
+    if (!saved || !Array.isArray(saved.tabs) || saved.tabs.length === 0) return;
+
+    const restoredTabs: TabSession[] = [];
+    for (const entry of saved.tabs) {
+      if (entry.filePath) {
+        try {
+          const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', {
+            path: entry.filePath
+          });
+          const fmt = detectDocFormat(entry.filePath);
+          if (fmt === 'unsupported') continue;
+
+          let cleanContent = res.content;
+          let annotations: AnnotationItem[] = [];
+          if (supportsInlineAnnotationComment(fmt) && config.annotationStorage === 'inline_comment') {
+            const tempMgr = new TabManager('');
+            const opened = tempMgr.openOrActivateFile({
+              filePath: entry.filePath,
+              dirPath: res.dir,
+              title: res.name,
+              rawContent: res.content,
+              annotationStorage: 'inline_comment'
+            });
+            restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
+            continue;
+          } else {
+            const side = await invokeNative<{ items?: AnnotationItem[] }>('loadSidecarAnnotations', {
+              path: entry.filePath
+            }).catch(() => ({ items: [] }));
+            annotations = Array.isArray(side.items) ? side.items : [];
+            const tempMgr = new TabManager('');
+            const opened = tempMgr.openOrActivateFile({
+              filePath: entry.filePath,
+              dirPath: res.dir,
+              title: res.name,
+              rawContent: cleanContent,
+              annotationStorage: 'sidecar',
+              sidecarItems: annotations
+            });
+            restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
+            continue;
+          }
+        } catch {
+          // File was deleted or moved outside MarkLite: skip silently unless draftContent exists
+          if (entry.draftContent !== undefined) {
+            restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
+          }
+        }
+      } else if (entry.draftContent !== undefined) {
+        restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
+      }
+    }
+
+    if (restoredTabs.length > 0) {
+      tabManager.replaceAllWithRestoredTabs(restoredTabs, saved.activeIndex ?? 0);
+      if (saved.lastDirPath) {
+        currentDirPath = saved.lastDirPath;
+      }
+    }
+  } catch {
+    // Ignore corrupt session and keep welcome tab
+  }
+}
+
+// ── Bootstrap ──
 (async () => {
   try {
     const loaded = await invokeNative<AppConfig>('loadConfig');
-    if (loaded && loaded.providers) config = { ...DEFAULT_CONFIG, ...loaded };
+    if (loaded && Array.isArray(loaded.providers)) {
+      config = { ...DEFAULT_CONFIG, ...loaded };
+    }
   } catch { /* use defaults */ }
+
+  await restorePreviousSession();
   applyConfigToUI();
-  updateStatsAndOutline();
-  renderAnnotationsSidebar();
-  scheduleDiagramRender();
+  mountActiveTabIntoEditors();
+  if (currentDirPath) {
+    void refreshFileTree(currentDirPath).catch(() => {});
+  }
   invokeNative('ready').catch(() => {});
 })();

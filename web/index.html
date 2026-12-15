@@ -7,23 +7,23 @@
 </head>
 <body>
   <div id="app" class="ml-app">
-    <!-- Native macOS Titlebar (78px left inset for traffic lights) -->
+    <!-- Native macOS Titlebar (80px left inset for traffic lights) -->
     <header class="ml-titlebar" id="ml-titlebar">
       <div class="ml-tb-left">
         <button class="ml-tb-btn active" id="btn-sidebar" title="切换侧边栏 (⌘⇧L)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
-        <button class="ml-tb-btn" id="btn-open" title="打开文件 (⌘O)">
+        <button class="ml-tb-btn" id="btn-open" title="打开文件，支持多选 MD / TXT / JSON (⌘O)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         </button>
-        <button class="ml-tb-btn" id="btn-new" title="新建文档 (⌘N)">
+        <button class="ml-tb-btn" id="btn-new" title="新建标签页 (⌘T / ⌘N)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
 
       <div class="ml-tb-center" id="ml-drag-region">
         <button class="ml-dir-crumb hidden" id="doc-dir-crumb" title="点击在 Finder 中定位此文件"></button>
-        <span class="ml-doc-title" id="doc-title">未命名.md</span>
+        <span class="ml-doc-title" id="doc-title">欢迎使用.md</span>
         <span class="ml-doc-dot" id="doc-dirty-dot" title="有未保存更改"></span>
         <button class="ml-copy-path-btn hidden" id="btn-copy-path" title="复制完整文件路径">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -37,11 +37,15 @@
         <button class="ml-tb-btn" id="btn-focus" title="专注模式 (⌘⇧F)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg>
         </button>
-        <button class="ml-tb-btn" id="btn-source" title="源码模式 (⌘/)">
+        <button class="ml-tb-btn" id="btn-source" title="切换源码模式 (⌘/)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
         </button>
         <button class="ml-tb-btn" id="btn-theme" title="切换浅色 / 深色主题">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="ml-tb-btn ml-tb-btn-wide" id="btn-history" title="版本历史与防丢回退 (⌘Y)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          <span class="ml-tb-badge hidden" id="history-count-badge">0</span>
         </button>
         <button class="ml-tb-btn" id="btn-export" title="导出 PDF / HTML">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -55,6 +59,15 @@
         </button>
       </div>
     </header>
+
+    <!-- Multi-Document Tab Bar (Notepad++ / macOS Frosted Style) -->
+    <nav class="ml-tabbar" id="ml-tabbar" aria-label="打开的文档标签">
+      <div class="ml-tabs-scroll" id="ml-tabs-list" role="tablist"></div>
+      <div class="ml-tabbar-actions">
+        <button class="ml-tab-add-btn" id="btn-tab-add" title="新建 Markdown 标签 (⌘T)">+</button>
+        <button class="ml-tab-add-more" id="btn-tab-add-menu" title="新建指定格式标签 (MD / JSON / TXT)">▾</button>
+      </div>
+    </nav>
 
     <!-- Main 3-Pane Workspace -->
     <div class="ml-workspace">
@@ -100,6 +113,7 @@
           <button class="ml-mini-btn" id="btn-find-prev" title="上一个">↑</button>
           <button class="ml-mini-btn" id="btn-find-next" title="下一个">↓</button>
           <button class="ml-mini-btn" id="btn-replace-one">替换</button>
+          <button class="ml-mini-btn" id="btn-replace-all">全部</button>
           <button class="ml-mini-btn" id="btn-find-close">✕</button>
         </div>
 
@@ -118,14 +132,50 @@
           </div>
         </div>
 
-        <!-- WYSIWYG Typora Editor -->
+        <!-- Dedicated TXT / JSON / HTML Toolbar (hidden in Markdown mode) -->
+        <div class="ml-code-bar hidden" id="ml-code-bar">
+          <div class="ml-code-bar-left">
+            <span class="ml-format-pill" id="ml-format-pill">JSON</span>
+            <span class="ml-json-status" id="ml-json-status"></span>
+          </div>
+          <div class="ml-code-bar-right">
+            <button class="ml-mini-btn" id="btn-code-copy" title="一键复制当前文档全文">📋 复制全文</button>
+            <button class="ml-mini-btn hidden" id="btn-html-preview-toggle" title="在安全沙箱网页预览与 HTML 源码间切换">🌐 网页预览</button>
+            <button class="ml-mini-btn hidden" id="btn-html-open-browser" title="在系统默认浏览器中打开此 HTML">↗ 浏览器打开</button>
+            <button class="ml-mini-btn" id="btn-json-format" title="格式化为 2 空格标准缩进">✨ 格式化</button>
+            <button class="ml-mini-btn" id="btn-json-minify" title="压缩为单行紧凑 JSON">📦 压缩</button>
+            <button class="ml-mini-btn" id="btn-code-highlight-toggle" title="切换彩色语法高亮只读预览与编辑">👁 高亮预览</button>
+            <button class="ml-mini-btn" id="btn-code-wrap" title="切换自动换行">↩ 换行</button>
+          </div>
+        </div>
+
+        <!-- Editor Scrollable Viewport -->
         <div class="ml-editor-scroller" id="ml-editor-scroller">
+          <!-- Markdown Mode: Frontmatter + WYSIWYG TipTap + Markdown Source -->
           <div class="ml-editor-container hidden" id="ml-frontmatter-host"></div>
           <article class="ml-editor-container" id="ml-editor-mount"></article>
           <textarea class="ml-source-editor hidden" id="ml-source-editor" spellcheck="false"></textarea>
+
+          <!-- Isolated Zero-Privilege HTML Sandbox Preview (no allow-same-origin -> cannot touch WebBridge!) -->
+          <div class="ml-html-workspace hidden" id="ml-html-workspace">
+            <iframe
+              class="ml-html-frame"
+              id="ml-html-frame"
+              sandbox="allow-scripts"
+              referrerpolicy="no-referrer"
+              title="HTML 安全沙箱预览"
+            ></iframe>
+          </div>
+
+          <!-- TXT / JSON / HTML Source Editable Code Workspace (Line numbers + Editor / Syntax Highlight) -->
+          <div class="ml-code-workspace hidden" id="ml-code-workspace">
+            <div class="ml-code-gutter" id="ml-code-gutter" aria-hidden="true">1</div>
+            <textarea class="ml-code-textarea" id="ml-code-editor" spellcheck="false"></textarea>
+            <pre class="ml-code-preview hidden" id="ml-code-preview"><code class="hljs" id="ml-code-preview-body"></code></pre>
+          </div>
         </div>
 
-        <!-- Quick Table Bar (shows when cursor is inside a table) -->
+        <!-- Quick Table Bar (shows when cursor is inside a Markdown table) -->
         <div class="ml-table-bar hidden" id="ml-table-bar">
           <button class="ml-mini-btn" data-tbl="addRowAfter">+ 行</button>
           <button class="ml-mini-btn" data-tbl="addColumnAfter">+ 列</button>
@@ -142,15 +192,15 @@
           <select id="copilot-model-select" class="ml-select-xs" title="选择当前模型"></select>
         </div>
         <div class="ml-cop-msgs" id="copilot-msgs">
-          <div class="ml-chat-msg ai">已载入当前文档上下文。可以直接提问、让我总结选中数据，或点击下方快捷动作。</div>
+          <div class="ml-chat-msg ai">已载入当前标签页上下文。可以直接提问、让我总结选中数据，或点击下方快捷动作。</div>
         </div>
         <div class="ml-cop-quick">
           <button class="ml-chip" data-cop-q="请总结当前文档的核心结论与关键数据（3~5条）">总结全文</button>
           <button class="ml-chip" data-cop-q="提取本文中的所有待办事项和风险点">提炼待办</button>
-          <button class="ml-chip" data-cop-q="检查本文的表达逻辑、错别字与排版建议">全文审校</button>
+          <button class="ml-chip" data-cop-q="检查本文的表达逻辑、错别字与结构建议">全文审校</button>
         </div>
         <div class="ml-cop-input-wrap">
-          <textarea id="copilot-input" rows="2" placeholder="基于本文提问（Enter 发送，Shift+Enter 换行）..."></textarea>
+          <textarea id="copilot-input" rows="2" placeholder="基于当前标签页提问（Enter 发送，Shift+Enter 换行）..."></textarea>
           <button class="ml-btn-primary" id="btn-copilot-send">发送</button>
         </div>
       </aside>
@@ -159,6 +209,8 @@
     <!-- Bottom Native Status Bar -->
     <footer class="ml-statusbar">
       <div class="ml-sb-left">
+        <span id="sb-format">MD</span>
+        <span class="ml-sb-sep">·</span>
         <span id="sb-words">0 字</span>
         <span class="ml-sb-sep">·</span>
         <span id="sb-lines">0 行</span>
@@ -166,22 +218,30 @@
         <span id="sb-mode">所见即所得</span>
       </div>
       <div class="ml-sb-right">
+        <span id="sb-tabs-count">1 个标签</span>
+        <span class="ml-sb-sep">·</span>
         <span id="sb-model">未配置模型</span>
         <span class="ml-sb-sep">·</span>
-        <span id="sb-ann-mode" title="点击切换批注存储方式">批注：单文件尾部</span>
+        <span id="sb-ann-mode" title="点击切换 Markdown 批注存储方式">批注：单文件尾部</span>
       </div>
     </footer>
 
-    <!-- Right-Click Annotation & AI Context Menu (matches html-artifact-publish + AI actions) -->
+    <!-- Right-Click Annotation & AI Context Menu -->
     <div class="ml-ctx-menu hidden" id="ml-ctx-menu" role="menu">
-      <div class="ml-ctx-sec">行内标记（零挤压）</div>
-      <div class="ml-ctx-colors">
-        <button class="ml-ctx-swatch red" data-ann="red" title="标红 (⌘⇧R)">A</button>
-        <button class="ml-ctx-swatch blue" data-ann="blue" title="标蓝 (⌘⇧B)">A</button>
-        <button class="ml-ctx-swatch yellow" data-ann="yellow" title="荧光高亮 (⌘⇧H)">A</button>
-        <button class="ml-ctx-swatch bold" data-ann="bold" title="加粗 (⌘B)">B</button>
-        <button class="ml-ctx-swatch ul" data-ann="underline" title="波浪下划线 (⌘⇧U)">U</button>
-        <button class="ml-ctx-swatch clear" data-ann="clear" title="清除标记">✕</button>
+      <button class="ml-ctx-item hidden" id="ctx-copy-selection"><span id="ctx-copy-selection-label">📋 复制选中纯文本</span><kbd>⌘C</kbd></button>
+      <button class="ml-ctx-item hidden" id="ctx-copy-markdown"><span>📝 复制选中为 Markdown</span><kbd>⌘⇧C</kbd></button>
+      <button class="ml-ctx-item" id="ctx-copy-all"><span>📑 复制全文</span></button>
+      <div class="ml-ctx-div"></div>
+      <div id="ctx-rich-swatch-group">
+        <div class="ml-ctx-sec">行内标记（零挤压）</div>
+        <div class="ml-ctx-colors">
+          <button class="ml-ctx-swatch red" data-ann="red" title="标红 (⌘⇧R)">A</button>
+          <button class="ml-ctx-swatch blue" data-ann="blue" title="标蓝 (⌘⇧B)">A</button>
+          <button class="ml-ctx-swatch yellow" data-ann="yellow" title="荧光高亮 (⌘⇧H)">A</button>
+          <button class="ml-ctx-swatch bold" data-ann="bold" title="加粗 (⌘B)">B</button>
+          <button class="ml-ctx-swatch ul" data-ann="underline" title="波浪下划线 (⌘⇧U)">U</button>
+          <button class="ml-ctx-swatch clear" data-ann="clear" title="清除标记">✕</button>
+        </div>
       </div>
       <button class="ml-ctx-item" data-ann="comment"><span>💬 添加评论</span><kbd>⌘⇧M</kbd></button>
       <button class="ml-ctx-item" data-ann="tag"><span>🏷️ 添加标签</span><kbd>⌘⇧T</kbd></button>
@@ -190,6 +250,13 @@
       <div class="ml-ctx-div"></div>
       <div class="ml-ctx-sec">✦ AI 快捷指令</div>
       <div id="ctx-ai-presets"></div>
+    </div>
+
+    <!-- New Tab Format Popover -->
+    <div class="ml-export-pop hidden" id="ml-new-tab-pop">
+      <button class="ml-ctx-item" data-new-fmt="markdown"><span>📝 新建 Markdown 文档 (.md)</span></button>
+      <button class="ml-ctx-item" data-new-fmt="json"><span>{} 新建 JSON 数据文件 (.json)</span></button>
+      <button class="ml-ctx-item" data-new-fmt="text"><span>📄 新建纯文本文件 (.txt)</span></button>
     </div>
 
     <!-- Hover Popover for Annotations -->
@@ -215,21 +282,97 @@
       </div>
     </div>
 
-    <!-- Slash Command Menu (/ai, /table, /code, /mermaid, /math) -->
+    <!-- Slash Command Menu -->
     <div class="ml-slash-menu hidden" id="ml-slash-menu"></div>
 
-    <!-- Native-styled Settings Modal -->
+    <!-- macOS Native Frosted Glass Settings Window (⌘,) -->
     <div class="ml-modal-backdrop hidden" id="ml-settings-modal">
-      <div class="ml-modal">
-        <div class="ml-modal-hd">
-          <div class="ml-seg" style="width:auto">
-            <button class="ml-seg-btn active" data-cfg-tab="providers">模型池</button>
-            <button class="ml-seg-btn" data-cfg-tab="presets">AI 指令模板</button>
-            <button class="ml-seg-btn" data-cfg-tab="general">通用与批注</button>
+      <div class="ml-modal ml-settings-dialog" role="dialog" aria-label="MarkLite 偏好设置">
+        <aside class="ml-cfg-sidebar">
+          <div class="ml-cfg-brand">
+            <div class="ml-cfg-app-badge">M</div>
+            <div>
+              <div class="ml-cfg-brand-title">偏好设置</div>
+              <div class="ml-cfg-brand-sub">MarkLite 工作台 · ⌘,</div>
+            </div>
           </div>
-          <button class="ml-mini-btn" id="btn-close-settings">完成</button>
+          <nav class="ml-cfg-nav" aria-label="设置分类">
+            <button type="button" class="ml-cfg-nav-item active" data-cfg-tab="providers">
+              <span class="ml-cfg-ico emerald">
+                <svg viewBox="0 0 16 16"><path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v2A1.5 1.5 0 0 1 11.5 8h-7A1.5 1.5 0 0 1 3 6.5v-2Zm0 5A1.5 1.5 0 0 1 4.5 8h7a1.5 1.5 0 0 1 1.5 1.5v2a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 11.5v-2Z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5.5" cy="5.5" r="0.9" fill="currentColor"/><circle cx="5.5" cy="10.5" r="0.9" fill="currentColor"/></svg>
+              </span>
+              <span>模型服务池</span>
+            </button>
+            <button type="button" class="ml-cfg-nav-item" data-cfg-tab="presets">
+              <span class="ml-cfg-ico purple">
+                <svg viewBox="0 0 16 16"><path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+              </span>
+              <span>AI 指令模板</span>
+            </button>
+            <button type="button" class="ml-cfg-nav-item" data-cfg-tab="general">
+              <span class="ml-cfg-ico blue">
+                <svg viewBox="0 0 16 16"><rect x="2.3" y="3" width="11.4" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 6.2h11" stroke="currentColor" stroke-width="1.2"/></svg>
+              </span>
+              <span>通用与外观</span>
+            </button>
+            <button type="button" class="ml-cfg-nav-item" data-cfg-tab="shortcuts">
+              <span class="ml-cfg-ico amber">
+                <svg viewBox="0 0 16 16"><path d="M8 3.2a4.8 4.8 0 1 1-4.2 2.5M3.2 3.2v2.7h2.7M8 5.5v2.8l2 1.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span>历史与快捷键</span>
+            </button>
+          </nav>
+          <div class="ml-cfg-side-foot">
+            <div class="ml-cfg-shield">🛡️ 凭据本地 0600 隔离</div>
+          </div>
+        </aside>
+        <section class="ml-cfg-stage">
+          <header class="ml-cfg-stage-hd">
+            <div>
+              <div class="ml-cfg-stage-title" id="settings-stage-title">模型服务池</div>
+              <div class="ml-cfg-stage-sub" id="settings-stage-sub">兼容所有 OpenAI /v1 接口，原生层直连免跨域 · 凭据本地 0600 权限隔离</div>
+            </div>
+            <button type="button" class="ml-btn-secondary ml-cfg-done-btn" id="btn-close-settings">完成</button>
+          </header>
+          <div class="ml-cfg-stage-body" id="settings-body"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Version History & Lossless Rollback Modal (⌘Y) -->
+    <div class="ml-modal-backdrop hidden" id="ml-history-modal">
+      <div class="ml-modal ml-history-dialog">
+        <div class="ml-modal-hd">
+          <div class="ml-hist-hd-left">
+            <span class="ml-hist-title">🕘 版本历史与防丢回退</span>
+            <span class="ml-hist-doc" id="history-doc-name"></span>
+          </div>
+          <div class="ml-hist-hd-right">
+            <input type="text" id="history-note-input" class="ml-input-sm" style="width:185px" placeholder="输入版本备注（可选）..." />
+            <button class="ml-btn-primary" id="btn-save-milestone">📌 保存当前版本</button>
+            <button class="ml-mini-btn" id="btn-close-history">关闭</button>
+          </div>
         </div>
-        <div class="ml-modal-body" id="settings-body"></div>
+        <div class="ml-hist-body">
+          <aside class="ml-hist-list" id="history-list"></aside>
+          <section class="ml-hist-main">
+            <div class="ml-hist-bar">
+              <span class="ml-hist-summary" id="history-diff-summary">选择一个历史版本查看差异</span>
+              <div class="ml-seg" style="width:auto;margin:0">
+                <button class="ml-seg-btn active" data-hist-view="diff">红绿差异对比</button>
+                <button class="ml-seg-btn" data-hist-view="raw">该版完整原文</button>
+              </div>
+            </div>
+            <div class="ml-hist-diff" id="history-diff-view"></div>
+            <div class="ml-hist-foot">
+              <span class="ml-hist-hint">提示：回退前会自动将当前最新内容备份为一版快照，随时可撤回</span>
+              <div style="display:flex;gap:8px">
+                <button class="ml-btn-secondary" id="btn-history-open-tab">📑 在新标签页打开此版</button>
+                <button class="ml-btn-primary" id="btn-history-restore">⏪ 回退到此版本</button>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
 
@@ -237,6 +380,11 @@
     <div class="ml-export-pop hidden" id="ml-export-pop">
       <button class="ml-ctx-item" id="btn-do-export-pdf"><span>📄 导出为 PDF（原生样式还原）</span></button>
       <button class="ml-ctx-item" id="btn-do-export-html"><span>🌐 导出为自包含 HTML</span></button>
+    </div>
+
+    <!-- Drag & Drop Visual Feedback Overlay (pointer-events: none) -->
+    <div class="ml-drop-overlay hidden" id="ml-drop-overlay">
+      <div class="ml-drop-card">📂 松开鼠标在新标签页打开文档（支持 MD / HTML / JSON / TXT 或文件夹）</div>
     </div>
 
     <!-- Toast Notification -->

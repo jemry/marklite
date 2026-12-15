@@ -19,21 +19,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = ensureMainController()
         NSApp.activate(ignoringOtherApps: true)
 
-        // Support launching with a .md file argument from terminal
+        // Support launching with one or multiple supported document arguments from terminal
         let args = CommandLine.arguments.dropFirst()
-        if let first = args.first, !first.hasPrefix("-"), FileManager.default.fileExists(atPath: first) {
-            controller.openFile(path: URL(fileURLWithPath: first).path)
+        let validPaths = args
+            .filter { !$0.hasPrefix("-") && FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0).path }
+        if !validPaths.isEmpty {
+            controller.openFiles(paths: validPaths)
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first else { return }
+        let paths = urls.filter(\.isFileURL).map(\.path)
+        guard !paths.isEmpty else { return }
         let controller = ensureMainController()
-        controller.openFile(path: url.path)
+        controller.openFiles(paths: paths)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { mainController?.showWindow(nil) }
+        if !flag { ensureMainController().showWindow(nil) }
         return true
     }
 
@@ -41,12 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    @objc private func menuNew() { mainController?.sendMenuAction("new") }
-    @objc private func menuOpen() { mainController?.sendMenuAction("open") }
+    @objc private func menuNewTab() { ensureMainController().sendMenuAction("newTab") }
+    @objc private func menuNew() { ensureMainController().sendMenuAction("new") }
+    @objc private func menuOpen() { ensureMainController().sendMenuAction("open") }
     @objc private func menuSave() { mainController?.sendMenuAction("save") }
+    @objc private func menuHistory() { mainController?.sendMenuAction("history") }
+    @objc private func menuCloseTab() { mainController?.sendMenuAction("closeTab") }
     @objc private func menuExportPDF() { mainController?.sendMenuAction("exportPDF") }
     @objc private func menuToggleSource() { mainController?.sendMenuAction("toggleSource") }
-    @objc private func menuSettings() { mainController?.sendMenuAction("settings") }
+    @objc private func menuPrevTab() { mainController?.sendMenuAction("prevTab") }
+    @objc private func menuNextTab() { mainController?.sendMenuAction("nextTab") }
+    @objc private func menuSettings() { ensureMainController().sendMenuAction("settings") }
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
@@ -66,10 +75,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // File Menu
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "文件")
-        fileMenu.addItem(withTitle: "新建", action: #selector(menuNew), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "新建文档", action: #selector(menuNew), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "新建标签页", action: #selector(menuNewTab), keyEquivalent: "t")
         fileMenu.addItem(withTitle: "打开...", action: #selector(menuOpen), keyEquivalent: "o")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "保存", action: #selector(menuSave), keyEquivalent: "s")
+        fileMenu.addItem(withTitle: "版本历史与回退...", action: #selector(menuHistory), keyEquivalent: "y")
+        fileMenu.addItem(withTitle: "关闭标签页", action: #selector(menuCloseTab), keyEquivalent: "w")
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "导出为 PDF...", action: #selector(menuExportPDF), keyEquivalent: "p")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
@@ -91,6 +104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "视图")
         viewMenu.addItem(withTitle: "切换源码模式", action: #selector(menuToggleSource), keyEquivalent: "/")
+        viewMenu.addItem(.separator())
+        let prevTabItem = NSMenuItem(title: "上一个标签页", action: #selector(menuPrevTab), keyEquivalent: "[")
+        prevTabItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(prevTabItem)
+        let nextTabItem = NSMenuItem(title: "下一个标签页", action: #selector(menuNextTab), keyEquivalent: "]")
+        nextTabItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(nextTabItem)
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 

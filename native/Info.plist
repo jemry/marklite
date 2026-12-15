@@ -9,9 +9,9 @@
   <key>CFBundleIdentifier</key>
   <string>com.yxw.marklite</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.1</string>
+  <string>0.2.0</string>
   <key>CFBundleExecutable</key>
   <string>MarkLite</string>
   <key>CFBundleIconFile</key>
@@ -24,7 +24,7 @@
   <true/>
   <key>NSAppTransportSecurity</key>
   <dict>
-    <key>NSAllowsArbitraryLoads</key>
+    <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
   <key>CFBundleDocumentTypes</key>
@@ -49,7 +49,40 @@
       <key>LSItemContentTypes</key>
       <array>
         <string>net.daringfireball.markdown</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Plain Text, JSON &amp; HTML Document</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>AppIcon</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>txt</string>
+        <string>json</string>
+        <string>jsonc</string>
+        <string>log</string>
+        <string>html</string>
+        <string>htm</string>
+        <string>js</string>
+        <string>ts</string>
+        <string>yaml</string>
+        <string>yml</string>
+        <string>sh</string>
+        <string>py</string>
+        <string>sql</string>
+        <string>xml</string>
+      </array>
+      <key>LSItemContentTypes</key>
+      <array>
         <string>public.plain-text</string>
+        <string>public.json</string>
+        <string>public.html</string>
+        <string>public.source-code</string>
       </array>
     </dict>
   </array>
