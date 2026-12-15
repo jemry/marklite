@@ -112,3 +112,26 @@ export function remapSessionEntry(entry: ProjectSessionEntry, from: string, to: 
     })
   };
 }
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** Default name for a new file in the tree: local time `YYYY-MM-DD-HHmm.md` (no spaces or colons, shell friendly). */
+export function timestampFileName(now: Date): string {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.md`;
+}
+
+/**
+ * First free variant of `name` among `existing` (case-insensitive, as on APFS):
+ * files get `stem-2.ext`, folders get Finder-style `name 2`.
+ */
+export function uniqueEntryName(name: string, existing: Iterable<string>, kind: EntryKind): string {
+  const taken = new Set([...existing].map(n => n.toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  const m = kind === 'file' ? /^(.*?)(\.[^.]+)?$/.exec(name) : null;
+  const stem = m ? m[1] : name;
+  const ext = m?.[2] ?? '';
+  for (let i = 2; ; i++) {
+    const candidate = kind === 'file' ? `${stem}-${i}${ext}` : `${name} ${i}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+}

@@ -781,4 +781,105 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('11. Editor polish: wrap-aware gutters, source-mode & code-block line numbers, timestamp names, click below heading enters body', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.clock.setFixedTime(new Date(2026, 11, 15, 23, 30));
+    const vfs = () => page.evaluate(() => JSON.parse(localStorage.getItem('marklite_vfs') || '{}') as Record<string, string>);
+    const writeVfs = (path: string, content: string) =>
+      page.evaluate(([p, c]) => {
+        const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+        v[p] = c;
+        localStorage.setItem('marklite_vfs', JSON.stringify(v));
+      }, [path, content]);
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // 1a. Code workspace gutter follows soft-wrapped rows; textarea never scrolls internally
+    await writeVfs('/workspace/long.txt', 'short line 1\n' + 'x'.repeat(400) + '\nline 3\n');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/long.txt' }));
+    await expect(page.locator('#ml-code-gutter .ml-gutter-row')).toHaveCount(4);
+    const layout = async () => page.evaluate(() => {
+      const ta = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+      const rows = [...document.querySelectorAll<HTMLElement>('#ml-code-gutter .ml-gutter-row')].map(r => r.getBoundingClientRect().height);
+      const lh = parseFloat(getComputedStyle(ta).lineHeight);
+      const pad = parseFloat(getComputedStyle(ta).paddingTop) + parseFloat(getComputedStyle(ta).paddingBottom);
+      // True text height: temporarily drop min-height/height so scrollHeight reflects the content only
+      const saved = [ta.style.minHeight, ta.style.height];
+      ta.style.minHeight = '0';
+      ta.style.height = '0';
+      const content = ta.scrollHeight - pad;
+      [ta.style.minHeight, ta.style.height] = saved;
+      return { rows, lh, sum: rows.reduce((a, b) => a + b, 0), content, internalScroll: ta.scrollHeight - ta.clientHeight };
+    });
+    const wrapped = await layout();
+    expect(wrapped.rows[1]).toBeGreaterThan(wrapped.lh * 1.5);
+    expect(Math.abs(wrapped.sum - wrapped.content)).toBeLessThanOrEqual(2);
+    expect(wrapped.internalScroll).toBeLessThanOrEqual(1);
+    await page.click('#btn-code-wrap');
+    await expect.poll(async () => (await layout()).rows[1]).toBeLessThan(wrapped.lh * 1.2);
+
+    // 1b. Markdown source mode shows a gutter
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await page.keyboard.press('Meta+/');
+    await expect(page.locator('#ml-source-editor')).toBeVisible();
+    const srcLines = await page.locator('#ml-source-editor').evaluate((ta: HTMLTextAreaElement) => ta.value.split('\n').length);
+    await expect(page.locator('#ml-source-gutter .ml-gutter-row')).toHaveCount(srcLines);
+    await page.keyboard.press('Meta+/');
+
+    // 1c. Rich-mode code blocks get line numbers, hideable in settings
+    await writeVfs('/workspace/code.md', '# Code\n\n```js\nconst a = 1;\nconst b = 2;\nconst c = 3;\n```\n');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/code.md' }));
+    const pre = page.locator('.ProseMirror pre.ml-has-lines');
+    await expect(pre).toHaveAttribute('data-line-numbers', '1\n2\n3');
+    const before = () => pre.evaluate(el => getComputedStyle(el, '::before').display);
+    expect(await before()).not.toBe('none');
+    await page.click('#btn-settings');
+    await page.click('[data-cfg-tab="general"]');
+    await page.click('#cfg-toggle-code-lines');
+    await expect(page.locator('#cfg-toggle-code-lines')).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
+    expect(await before()).toBe('none');
+    expect((await page.evaluate(() => JSON.parse(localStorage.getItem('marklite_config')!))).codeBlockLineNumbers).toBe(false);
+
+    // 2. Tree "new file" pre-fills a timestamp name; Enter accepts; same minute -> "-2"; untouched + blur cancels
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    const newFile = async () => {
+      await page.click('#btn-tree-new');
+      await page.locator('#ml-tree-menu .ml-ctx-item', { hasText: /新建文件$/ }).click();
+      return page.locator('.ml-tree-input');
+    };
+    let input = await newFile();
+    await expect(input).toHaveValue('2026-12-15-2330.md');
+    expect(await input.evaluate((el: HTMLInputElement) => el.value.slice(el.selectionStart!, el.selectionEnd!))).toBe('2026-12-15-2330');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-15-2330.md');
+    input = await newFile();
+    await expect(input).toHaveValue('2026-12-15-2330-2.md');
+    await page.locator('.ml-editor-scroller').click({ position: { x: 600, y: 600 } });
+    await expect(page.locator('.ml-tree-input')).toHaveCount(0);
+    expect(Object.keys(await vfs())).not.toContain('/projects/alpha/2026-12-15-2330-2.md');
+    await page.click('#btn-tree-new');
+    await page.locator('#ml-tree-menu .ml-ctx-item', { hasText: /新建文件夹$/ }).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('新建文件夹');
+    await page.keyboard.press('Escape');
+
+    // 3. Heading-only file: click below the heading -> caret lands in a new paragraph, not the heading
+    await page.locator('[data-file-path="/projects/alpha/2026-12-15-2330.md"]').click();
+    const h1 = await page.locator('.ProseMirror h1').boundingBox();
+    await page.mouse.click(h1!.x + 40, h1!.y + h1!.height + 80);
+    await page.waitForTimeout(1800);
+    // Clicking alone is not an edit: the file is untouched
+    expect((await vfs())['/projects/alpha/2026-12-15-2330.md']).toBe('# 2026-12-15-2330\n\n');
+    await page.keyboard.type('正文');
+    await expect(page.locator('.ProseMirror h1')).toHaveText('2026-12-15-2330');
+    await expect(page.locator('.ProseMirror p').first()).toHaveText('正文');
+    await expect.poll(async () => (await vfs())['/projects/alpha/2026-12-15-2330.md'], { timeout: 4000 }).toBe('# 2026-12-15-2330\n\n正文\n');
+
+    expect(errors).toEqual([]);
+  });
 });

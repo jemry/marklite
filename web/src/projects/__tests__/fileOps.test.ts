@@ -10,6 +10,8 @@ import {
   planTrash,
   remapPath,
   remapSessionEntry,
+  timestampFileName,
+  uniqueEntryName,
   validateEntryName
 } from '../FileOps';
 import type { ProjectSessionEntry } from '../ProjectWorkspace';
@@ -167,5 +169,25 @@ describe('FileOps · 会话路径重映射', () => {
       title: 'b.json',
       format: 'json'
     });
+  });
+});
+
+
+describe('FileOps · 默认文件名', () => {
+  it('时间戳格式 YYYY-MM-DD-HHmm.md，按本地时间补零', () => {
+    expect(timestampFileName(new Date(2026, 0, 5, 9, 7))).toBe('2026-01-05-0907.md');
+    expect(timestampFileName(new Date(2026, 11, 15, 23, 30))).toBe('2026-12-15-2330.md');
+  });
+
+  it('文件重名时追加 -2、-3，保留扩展名；比较不区分大小写（APFS）', () => {
+    expect(uniqueEntryName('a.md', ['b.md'], 'file')).toBe('a.md');
+    expect(uniqueEntryName('a.md', ['A.md'], 'file')).toBe('a-2.md');
+    expect(uniqueEntryName('a.md', ['a.md', 'a-2.md'], 'file')).toBe('a-3.md');
+    expect(uniqueEntryName('README', ['README'], 'file')).toBe('README-2');
+  });
+
+  it('文件夹重名时按 Finder 习惯追加「 2」', () => {
+    expect(uniqueEntryName('新建文件夹', [], 'dir')).toBe('新建文件夹');
+    expect(uniqueEntryName('新建文件夹', ['新建文件夹', '新建文件夹 2'], 'dir')).toBe('新建文件夹 3');
   });
 });

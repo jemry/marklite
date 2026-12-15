@@ -170,7 +170,10 @@
           <!-- Markdown Mode: Frontmatter + WYSIWYG TipTap + Markdown Source -->
           <div class="ml-editor-container hidden" id="ml-frontmatter-host"></div>
           <article class="ml-editor-container" id="ml-editor-mount"></article>
-          <textarea class="ml-source-editor hidden" id="ml-source-editor" spellcheck="false"></textarea>
+          <div class="ml-source-shell" id="ml-source-shell">
+            <div class="ml-code-gutter ml-source-gutter" id="ml-source-gutter" aria-hidden="true"></div>
+            <textarea class="ml-source-editor hidden" id="ml-source-editor" spellcheck="false"></textarea>
+          </div>
 
           <!-- Isolated Zero-Privilege HTML Sandbox Preview (no allow-same-origin -> cannot touch WebBridge!) -->
           <div class="ml-html-workspace hidden" id="ml-html-workspace">

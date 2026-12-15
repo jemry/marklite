@@ -212,6 +212,20 @@
 
 /* Code Block Language Badge & Copy Button */
 .ProseMirror pre { padding-top: 30px; }
+
+/* Code block line numbers in rich mode: numbers come from a node-decoration attribute (no DOM inside the editable) */
+.ProseMirror pre.ml-has-lines { padding-left: calc(var(--ml-line-digits, 2) * 1ch + 26px); }
+.ProseMirror pre.ml-has-lines::before {
+  content: attr(data-line-numbers);
+  position: absolute; left: 0; top: 30px; bottom: 13px;
+  width: calc(var(--ml-line-digits, 2) * 1ch + 14px); padding-right: 7px; box-sizing: border-box;
+  text-align: right; white-space: pre; font: inherit; line-height: inherit;
+  color: var(--doc-muted, #8b949e); opacity: 0.75;
+  border-right: 0.5px solid var(--doc-border);
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+}
+.ml-app.hide-code-lines .ProseMirror pre.ml-has-lines { padding-left: 15px; }
+.ml-app.hide-code-lines .ProseMirror pre.ml-has-lines::before { display: none; }
 .ml-code-toolbar {
   position: absolute; top: 6px; right: 8px;
   display: inline-flex; align-items: center; gap: 6px;

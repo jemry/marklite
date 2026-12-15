@@ -88,6 +88,16 @@ function buildCompatDecorations(doc: PMNode): DecorationSet {
       const lang = String(node.attrs.language || '').toLowerCase();
       const codeText = node.textContent || '';
 
+      // Line numbers: rendered by CSS ::before from this attribute, so nothing enters the editable DOM
+      const lineCount = Math.max(1, codeText.split('\n').length);
+      decos.push(
+        Decoration.node(pos, pos + node.nodeSize, {
+          class: 'ml-has-lines',
+          'data-line-numbers': Array.from({ length: lineCount }, (_, i) => String(i + 1)).join('\n'),
+          style: `--ml-line-digits:${String(lineCount).length}`
+        })
+      );
+
       decos.push(
         Decoration.widget(
           pos + 1,
