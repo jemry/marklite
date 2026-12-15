@@ -1399,7 +1399,8 @@ function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeTreeMenu();
-      run();
+      // Let the menu disappear first: a native confirm() would otherwise block the repaint and leave it on screen
+      window.requestAnimationFrame(() => window.setTimeout(run, 0));
     });
     items.push(btn);
   };

@@ -679,16 +679,20 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('.ml-tab-item', { hasText: 'handbook.md' })).toHaveCount(1);
 
     // Trash cancelled -> nothing happens
-    page.once('dialog', d => void d.dismiss());
     await page.locator('[data-file-path="/projects/alpha/README.md"]').click({ button: 'right' });
+    const cancelDialog = page.waitForEvent('dialog');
     await menuItem('移到废纸篓').click();
+    await (await cancelDialog).dismiss();
+    await expect(page.locator('#ml-tree-menu')).toBeHidden();
     await expect(page.locator('[data-file-path="/projects/alpha/README.md"]')).toBeVisible();
 
     // Trash confirmed on folder -> its open tab closes, keys removed
-    let dialogText = '';
-    page.once('dialog', d => { dialogText = d.message(); void d.accept(); });
     await specsRow.click({ button: 'right' });
+    const confirmDialog = page.waitForEvent('dialog');
     await menuItem('移到废纸篓').click();
+    const dlg = await confirmDialog;
+    const dialogText = dlg.message();
+    await dlg.accept();
     await expect(specsRow).toHaveCount(0);
     expect(dialogText).toContain('将关闭 1 个已打开的标签');
     await expect(page.locator('.ml-tab-item')).toHaveCount(1);

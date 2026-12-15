@@ -319,10 +319,11 @@ html, body {
   width: 100%; font: 600 12.5px var(--font-ui); padding: 2px 4px;
   border: 1px solid var(--mac-accent); border-radius: 4px; background: var(--surface); color: var(--ink-1); outline: none;
 }
-.ml-tree-row { display: flex; align-items: center; gap: 2px; }
+.ml-tree-row { display: flex; align-items: center; gap: 2px; -webkit-user-select: none; user-select: none; }
 .ml-tree-twisty { width: 14px; flex-shrink: 0; color: var(--ink-2); font-size: 13px; line-height: 1; text-align: center; }
 .ml-tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ml-tree-input {
+  -webkit-user-select: text; user-select: text;
   flex: 1; min-width: 0; font: 500 12.5px var(--font-ui); padding: 1px 4px;
   border: 1px solid var(--mac-accent); border-radius: 4px; background: var(--surface); color: var(--ink-1); outline: none;
 }
