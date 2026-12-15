@@ -406,6 +406,101 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "createEntry":
+            let fm = FileManager.default
+            guard let root = payload["root"] as? String,
+                  let path = payload["path"] as? String,
+                  let kind = payload["kind"] as? String,
+                  isStrictlyInsideRoot(root: root, path: path) else {
+                resolve(id: id, ok: false, data: "目标路径不在当前项目内")
+                return
+            }
+            if fm.fileExists(atPath: path) {
+                resolve(id: id, ok: false, data: "同名文件或文件夹已存在")
+                return
+            }
+            do {
+                if kind == "dir" {
+                    try fm.createDirectory(atPath: path, withIntermediateDirectories: false)
+                } else {
+                    let content = (payload["content"] as? String) ?? ""
+                    // .withoutOverwriting: never clobber a file created between the check above and this write
+                    try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+                }
+                resolve(id: id, ok: true, data: ["ok": true, "path": path])
+            } catch {
+                resolve(id: id, ok: false, data: "新建失败：\(error.localizedDescription)")
+            }
+
+        case "renamePath":
+            let fm = FileManager.default
+            guard let root = payload["root"] as? String,
+                  let from = payload["from"] as? String,
+                  let to = payload["to"] as? String,
+                  isStrictlyInsideRoot(root: root, path: from),
+                  isStrictlyInsideRoot(root: root, path: to) else {
+                resolve(id: id, ok: false, data: "只能重命名当前项目内的文件或文件夹")
+                return
+            }
+            let fromUrl = URL(fileURLWithPath: from).standardizedFileURL
+            let toUrl = URL(fileURLWithPath: to).standardizedFileURL
+            guard fromUrl.deletingLastPathComponent().path == toUrl.deletingLastPathComponent().path else {
+                resolve(id: id, ok: false, data: "只能在同一目录内重命名")
+                return
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: from, isDirectory: &isDir) else {
+                resolve(id: id, ok: false, data: "原文件不存在，可能已被移动或删除")
+                return
+            }
+            // Case-only rename (a.md -> A.md) on case-insensitive APFS reports the target as existing
+            let caseOnly = from != to && from.lowercased() == to.lowercased()
+            if fm.fileExists(atPath: to) && !caseOnly {
+                resolve(id: id, ok: false, data: "同名文件或文件夹已存在")
+                return
+            }
+            do {
+                if caseOnly {
+                    let tmp = from + ".marklite-rename-\(UUID().uuidString.prefix(8))"
+                    try fm.moveItem(atPath: from, toPath: tmp)
+                    try fm.moveItem(atPath: tmp, toPath: to)
+                } else {
+                    try fm.moveItem(atPath: from, toPath: to)
+                }
+            } catch {
+                resolve(id: id, ok: false, data: "重命名失败：\(error.localizedDescription)")
+                return
+            }
+            // Version history & sidecar annotations are keyed by path: carry them over to the new path(s)
+            if isDir.boolValue {
+                if let walker = fm.enumerator(atPath: to) {
+                    while let rel = walker.nextObject() as? String {
+                        var childIsDir: ObjCBool = false
+                        let newChild = (to as NSString).appendingPathComponent(rel)
+                        if fm.fileExists(atPath: newChild, isDirectory: &childIsDir), !childIsDir.boolValue {
+                            migratePathKeyedMetadata(from: (from as NSString).appendingPathComponent(rel), to: newChild)
+                        }
+                    }
+                }
+            } else {
+                migratePathKeyedMetadata(from: from, to: to)
+            }
+            resolve(id: id, ok: true, data: ["ok": true, "path": to])
+
+        case "trashPath":
+            guard let root = payload["root"] as? String,
+                  let path = payload["path"] as? String,
+                  isStrictlyInsideRoot(root: root, path: path) else {
+                resolve(id: id, ok: false, data: "只能删除当前项目内的文件或文件夹")
+                return
+            }
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                resolve(id: id, ok: true, data: ["ok": true])
+            } catch {
+                resolve(id: id, ok: false, data: "移到废纸篓失败：\(error.localizedDescription)")
+            }
+
         case "loadSidecarAnnotations":
             let rawPath = (payload["path"] as? String) ?? ""
             let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
@@ -558,6 +653,39 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             "filename": filename,
             "isDraft": isDraft
         ]
+    }
+
+    /// Canonical form of `path`: symlinks resolved in the parent only, so a not-yet-existing leaf still
+    /// canonicalizes and a symlink leaf itself (rather than its target) is what gets renamed/trashed.
+    private func canonicalEntryPath(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        return (parent as NSString).appendingPathComponent(url.lastPathComponent)
+    }
+
+    /// True when `path` lies strictly inside `root` (never the root itself), after resolving symlinks.
+    private func isStrictlyInsideRoot(root: String, path: String) -> Bool {
+        guard !root.isEmpty, !path.isEmpty else { return false }
+        let r = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath().path
+        let p = canonicalEntryPath(path)
+        guard p != r else { return false }
+        let prefix = r.hasSuffix("/") ? r : r + "/"
+        return p.hasPrefix(prefix)
+    }
+
+    private func migratePathKeyedMetadata(from: String, to: String) {
+        let fm = FileManager.default
+        let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
+        let pairs: [(URL, URL)] = [
+            (historyDir.appendingPathComponent("\(resolveHistoryFileKey(from)).json"),
+             historyDir.appendingPathComponent("\(resolveHistoryFileKey(to)).json")),
+            (annDir.appendingPathComponent("\(safeSidecarKey(path: from)).json"),
+             annDir.appendingPathComponent("\(safeSidecarKey(path: to)).json"))
+        ]
+        for (src, dst) in pairs where fm.fileExists(atPath: src.path) {
+            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            try? fm.moveItem(at: src, to: dst)
+        }
     }
 
     private func resolveHistoryFileKey(_ rawKey: String) -> String {
