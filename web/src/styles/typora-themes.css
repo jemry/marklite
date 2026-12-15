@@ -1,0 +1,165 @@
+/* Authentic Typora GitHub (Light) & Night (Dark) Document Styles + Zero-Layout-Shift Annotations */
+:root, :root[data-theme="github"] {
+  --doc-ink: #24292f;
+  --doc-muted: #57606a;
+  --doc-border: #d8dee4;
+  --doc-code-bg: #f6f8fa;
+  --doc-quote-bar: #d0d7de;
+  --doc-link: #0969da;
+  --doc-table-stripe: #f6f8fa;
+}
+
+:root[data-theme="night"] {
+  --doc-ink: #d4d9e0;
+  --doc-muted: #8b949e;
+  --doc-border: #30363d;
+  --doc-code-bg: #16191e;
+  --doc-quote-bar: #3b434d;
+  --doc-link: #58a6ff;
+  --doc-table-stripe: rgba(255, 255, 255, 0.028);
+}
+
+.ProseMirror {
+  outline: none;
+  color: var(--doc-ink);
+  font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: 15.5px;
+  line-height: 1.72;
+  min-height: 60vh;
+}
+
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--ink-3);
+  pointer-events: none;
+  height: 0;
+}
+
+.ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4 {
+  color: var(--doc-ink);
+  font-weight: 600;
+  line-height: 1.32;
+  margin-top: 1.35em;
+  margin-bottom: 0.6em;
+  letter-spacing: -0.01em;
+}
+.ProseMirror h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--doc-border); margin-top: 0.2em; }
+.ProseMirror h2 { font-size: 1.5em; padding-bottom: 0.28em; border-bottom: 1px solid var(--doc-border); }
+.ProseMirror h3 { font-size: 1.22em; }
+.ProseMirror h4 { font-size: 1.05em; }
+
+.ProseMirror p { margin: 0.75em 0; }
+.ProseMirror a { color: var(--doc-link); text-decoration: none; }
+.ProseMirror a:hover { text-decoration: underline; }
+
+.ProseMirror blockquote {
+  margin: 0.9em 0;
+  padding: 0.1em 1em;
+  color: var(--doc-muted);
+  border-left: 3.5px solid var(--doc-quote-bar);
+}
+
+.ProseMirror ul, .ProseMirror ol { padding-left: 1.6em; margin: 0.6em 0; }
+.ProseMirror li { margin: 0.25em 0; }
+.ProseMirror li > p { margin: 0.2em 0; }
+
+/* Task Lists (Typora style checkboxes) */
+.ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+.ProseMirror ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 8px; }
+.ProseMirror ul[data-type="taskList"] li > label { margin-top: 4px; cursor: pointer; flex-shrink: 0; }
+.ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+  accent-color: var(--mac-accent); width: 14px; height: 14px; cursor: pointer;
+}
+.ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div {
+  text-decoration: line-through; color: var(--doc-muted);
+}
+
+/* Inline Code & Code Blocks */
+.ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  background: var(--doc-code-bg);
+  padding: 0.14em 0.38em;
+  border-radius: 5px;
+  border: 0.5px solid var(--doc-border);
+}
+
+.ProseMirror pre {
+  position: relative;
+  background: var(--doc-code-bg);
+  border: 0.5px solid var(--doc-border);
+  border-radius: 8px;
+  padding: 13px 15px;
+  margin: 1em 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.58;
+}
+.ProseMirror pre code {
+  background: transparent; border: 0; padding: 0; font-size: inherit; color: var(--doc-ink);
+}
+
+/* Syntax Highlighting (GitHub / One Dark inspired) */
+.hljs-keyword, .hljs-selector-tag { color: #cf222e; }
+.hljs-string, .hljs-attr { color: #0a3069; }
+.hljs-comment, .hljs-quote { color: #6e7781; font-style: italic; }
+.hljs-title, .hljs-section, .hljs-function { color: #8250df; }
+.hljs-number, .hljs-literal { color: #0550ae; }
+:root[data-theme="night"] .hljs-keyword { color: #ff7b72; }
+:root[data-theme="night"] .hljs-string { color: #a5d6ff; }
+:root[data-theme="night"] .hljs-title { color: #d2a8ff; }
+:root[data-theme="night"] .hljs-number { color: #79c0ff; }
+
+/* GFM Tables (Typora style) */
+.ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1em 0;
+  font-size: 14px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+.ProseMirror th, .ProseMirror td {
+  border: 1px solid var(--doc-border);
+  padding: 7px 12px;
+  text-align: left;
+  vertical-align: top;
+  min-width: 64px;
+  position: relative;
+}
+.ProseMirror th { background: var(--doc-code-bg); font-weight: 600; }
+.ProseMirror tr:nth-child(even) td { background: var(--doc-table-stripe); }
+.ProseMirror .selectedCell::after {
+  content: ""; position: absolute; inset: 0;
+  background: var(--mac-accent-soft); pointer-events: none;
+}
+
+.ProseMirror hr { border: 0; border-top: 1.5px solid var(--doc-border); margin: 1.6em 0; }
+.ProseMirror img { max-width: 100%; height: auto; border-radius: 6px; display: block; margin: 1em auto; }
+
+/* Mermaid & Math Preview Blocks */
+.ml-rendered-diagram {
+  margin: 10px 0; padding: 12px; border-radius: 8px;
+  background: var(--doc-code-bg); border: 0.5px solid var(--doc-border);
+  text-align: center; overflow-x: auto;
+}
+
+/* Zero-Layout-Shift Annotation Marks (matching html-artifact-publish) */
+mark.ml-ann {
+  color: inherit; background: transparent;
+  padding: 0; margin: 0; border: 0; border-radius: 2px; cursor: pointer;
+}
+mark.ml-ann[data-ann-style="red"] { color: #cf2828; background: rgba(229, 72, 77, 0.15); }
+mark.ml-ann[data-ann-style="blue"] { color: #007AFF; background: rgba(0, 122, 255, 0.14); }
+mark.ml-ann[data-ann-style="yellow"] { background: rgba(245, 184, 29, 0.30); }
+mark.ml-ann[data-ann-style="bold"] { font-weight: 700; }
+mark.ml-ann[data-ann-style="underline"] { text-decoration: underline wavy #007AFF; text-underline-offset: 2px; }
+mark.ml-ann[data-ann-style="comment"] { border-bottom: 1.5px dashed #ff9500; }
+mark.ml-ann[data-ann-style="tag"] { border-bottom: 1.5px dotted #34c759; }
+mark.ml-ann[data-ann-style="explain"] { border-bottom: 1.5px dotted #af52de; }
+mark.ml-ann[data-ann-style="bookmark"] { background: rgba(0, 122, 255, 0.10); }
+
+:root[data-theme="night"] mark.ml-ann[data-ann-style="red"] { color: #ff6b6b; background: rgba(255, 107, 107, 0.22); }
+:root[data-theme="night"] mark.ml-ann[data-ann-style="blue"] { color: #58a6ff; background: rgba(88, 166, 255, 0.22); }
