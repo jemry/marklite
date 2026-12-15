@@ -25,6 +25,9 @@ swiftc -O -parse-as-library \
 
 echo "[3/3] 打包 MarkLite.app..."
 cp "$ROOT/native/Info.plist" "$CONTENTS/Info.plist"
+if [ -f "$ROOT/native/Resources/AppIcon.icns" ]; then
+  cp "$ROOT/native/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+fi
 cp -R "$ROOT/web/dist/." "$RES_DIR/web/"
 
 # Ad-hoc code sign so macOS Gatekeeper / LaunchServices accepts it smoothly
