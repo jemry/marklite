@@ -38,6 +38,11 @@ import {
   type AnnotationItem,
   type AnnotationStyle
 } from './editor/Annotations';
+import {
+  extractFrontmatter,
+  renderFrontmatterCard,
+  serializeFrontmatter
+} from './editor/Frontmatter';
 import { cancelStream, resolveProvider, streamChat } from './ai/AiService';
 import { renderSettingsModal } from './ai/ConfigModal';
 
@@ -85,6 +90,7 @@ let currentFilePath: string | null = null;
 let currentDirPath: string | null = null;
 let isDirty = false;
 let isSourceMode = false;
+let currentFrontmatter: string | null = null;
 let annotations: AnnotationItem[] = [];
 let activeStreamId: string | null = null;
 let lastAiOutput = '';
@@ -98,6 +104,7 @@ const docTitleEl = document.getElementById('doc-title')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
+const frontmatterHost = document.getElementById('ml-frontmatter-host')!;
 const editorMount = document.getElementById('ml-editor-mount')!;
 const sourceEditor = document.getElementById('ml-source-editor') as HTMLTextAreaElement;
 const tableBarEl = document.getElementById('ml-table-bar')!;
@@ -160,7 +167,15 @@ const editor = new Editor({
 function getCleanMarkdown(): string {
   if (isSourceMode) return sourceEditor.value;
   const storage = editor.storage as unknown as { markdown?: { getMarkdown: () => string } };
-  return storage.markdown ? storage.markdown.getMarkdown() : editor.getText();
+  const body = storage.markdown ? storage.markdown.getMarkdown() : editor.getText();
+  return serializeFrontmatter(currentFrontmatter, body);
+}
+
+function syncFrontmatterUI() {
+  renderFrontmatterCard(frontmatterHost, currentFrontmatter, (nextFm) => {
+    currentFrontmatter = nextFm;
+    setDirty(true);
+  });
 }
 
 function setDirty(dirty: boolean) {
@@ -271,10 +286,15 @@ async function openFileAtPath(path: string) {
       annotations = Array.isArray(side.items) ? side.items : [];
     }
 
+    const fmParsed = extractFrontmatter(cleanMd);
+    currentFrontmatter = fmParsed.frontmatter;
+
     if (isSourceMode) {
+      frontmatterHost.classList.add('hidden');
       sourceEditor.value = cleanMd;
     } else {
-      editor.commands.setContent(cleanMd, false);
+      syncFrontmatterUI();
+      editor.commands.setContent(fmParsed.body, false);
       restoreAnnotationsInEditor(editor, annotations);
     }
     setDirty(false);
@@ -675,8 +695,10 @@ document.getElementById('btn-open-folder')!.addEventListener('click', async () =
 });
 document.getElementById('btn-new')!.addEventListener('click', () => {
   currentFilePath = null;
+  currentFrontmatter = null;
   docTitleEl.textContent = '未命名.md';
   annotations = [];
+  syncFrontmatterUI();
   editor.commands.setContent('# 新文档\n\n', false);
   setDirty(false);
   renderAnnotationsSidebar();
@@ -723,11 +745,15 @@ function toggleSourceMode() {
   document.getElementById('sb-mode')!.textContent = isSourceMode ? '源码模式' : '所见即所得';
   if (isSourceMode) {
     sourceEditor.value = getCleanMarkdown();
+    frontmatterHost.classList.add('hidden');
     editorMount.classList.add('hidden');
     sourceEditor.classList.remove('hidden');
     sourceEditor.focus();
   } else {
-    editor.commands.setContent(sourceEditor.value, false);
+    const fmParsed = extractFrontmatter(sourceEditor.value);
+    currentFrontmatter = fmParsed.frontmatter;
+    syncFrontmatterUI();
+    editor.commands.setContent(fmParsed.body, false);
     restoreAnnotationsInEditor(editor, annotations);
     sourceEditor.classList.add('hidden');
     editorMount.classList.remove('hidden');

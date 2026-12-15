@@ -139,6 +139,53 @@
 .ProseMirror hr { border: 0; border-top: 1.5px solid var(--doc-border); margin: 1.6em 0; }
 .ProseMirror img { max-width: 100%; height: auto; border-radius: 6px; display: block; margin: 1em auto; }
 
+/* YAML Frontmatter Native Property Card */
+.ml-fm-card {
+  margin: 0 0 22px;
+  border-radius: 9px;
+  background: var(--doc-code-bg);
+  border: 0.5px solid var(--doc-border);
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+.ml-fm-hd {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 0.5px solid var(--doc-border);
+  background: rgba(0, 0, 0, 0.02);
+}
+:root[data-theme="night"] .ml-fm-hd { background: rgba(255, 255, 255, 0.025); }
+.ml-fm-card.collapsed .ml-fm-hd { border-bottom: 0; }
+.ml-fm-toggle {
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--doc-muted); font-size: 11.5px; font-weight: 600;
+}
+.ml-fm-toggle:hover { color: var(--doc-ink); }
+.ml-fm-arrow { font-size: 11px; width: 10px; display: inline-block; }
+.ml-fm-label { letter-spacing: 0.02em; text-transform: uppercase; font-family: var(--font-mono); font-size: 11px; }
+.ml-fm-count {
+  font-size: 10.5px; font-weight: 500; padding: 1px 6px; border-radius: 99px;
+  background: var(--surface-hover); color: var(--ink-3);
+}
+.ml-fm-grid { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.ml-fm-row {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px;
+  font-size: 12.5px; line-height: 1.55; align-items: baseline;
+}
+.ml-fm-key {
+  font-family: var(--font-mono); font-size: 11.5px; font-weight: 600;
+  color: var(--doc-muted); word-break: break-all;
+}
+.ml-fm-val { color: var(--doc-ink); white-space: pre-wrap; word-break: break-word; }
+.ml-fm-edit-wrap { padding: 8px 10px; }
+.ml-fm-textarea {
+  width: 100%; border: 0.5px solid var(--doc-border); border-radius: 6px;
+  background: var(--surface); color: var(--doc-ink);
+  font: 12.5px/1.6 var(--font-mono); padding: 8px 10px; resize: vertical; outline: none;
+}
+.ml-fm-textarea:focus { border-color: var(--mac-accent); }
+
 /* Mermaid & Math Preview Blocks */
 .ml-rendered-diagram {
   margin: 10px 0; padding: 12px; border-radius: 8px;
