@@ -59,7 +59,17 @@
 
 ---
 
-## 快速构建与安装（macOS 13+）
+## 下载与安装（macOS 13+，无需本地编译）
+
+1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v*-macOS-arm64.dmg`（或 `.zip`）；
+2. 打开 `.dmg`，将 `MarkLite.app` 拖入 `Applications` 文件夹；
+3. **首次打开解除 macOS 隔离提示**（因使用免费自签名，未购 Apple 公证证书，只需执行一次）：
+   ```bash
+   xattr -cr /Applications/MarkLite.app
+   ```
+4. **设为 `.md` 默认打开应用**：在 Finder 中右键任意 `.md` 文件 → **显示简介 (`⌘I`)** → **打开方式** 选择 `MarkLite.app` → 点击 **全部更改…**。
+
+### 从源码自行构建
 
 环境要求：Node.js 20+、macOS Xcode Command Line Tools（自带 `swiftc`）。
 
@@ -73,8 +83,6 @@ cd web && npm install && cd ..
 # 3. 安装到「应用程序」
 cp -R build/MarkLite.app /Applications/
 ```
-
-**设为 `.md` 默认打开应用**：在 Finder 中右键任意 `.md` 文件 → **显示简介 (`⌘I`)** → **打开方式** 选择 `MarkLite.app` → 点击 **全部更改…**。
 
 ---
 
