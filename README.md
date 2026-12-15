@@ -2,7 +2,7 @@
 
 > 轻量、极速、贴合 macOS 原生美学的类 Typora 多标签文档工作台 —— 原生支持 Markdown / JSON / TXT / 代码高亮与 HTML 沙箱预览，内置防丢版本时间机器、多模型 AI 总结解释与零污染划词批注。
 
-![Version](https://img.shields.io/badge/Version-v0.2.1-007AFF)
+![Version](https://img.shields.io/badge/Version-v0.3.0-007AFF)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift)
 ![DMG Size](https://img.shields.io/badge/DMG-~4.1%20MB%20(App%20~7.4%20MB)-34C759)
@@ -83,12 +83,13 @@
 | 折叠左侧栏 / 唤起右侧 Copilot | `⌘⇧L` / `⌘⇧A` | 打开毛玻璃偏好设置窗口 | `⌘,` |
 | 标红 / 标蓝 / 高亮 / 下划线 | `⌘⇧R` / `⌘⇧B` / `⌘⇧H` / `⌘⇧U` | 评论 / 标签 / 书签 / AI 解释 | `⌘⇧M` / `⌘⇧T` / `⌘D` / `⌘⇧E` |
 | 窗口最大化铺满 / 还原尺寸 | `双击顶部标题栏空白区` | 在系统默认浏览器打开外链 | `⌘ + 点击链接` |
+| 切换项目工作区 | `⌘⇧O` | 项目全文搜索 | `⌘⇧K` |
 
 ---
 
 ## 下载与安装（macOS 13+，无需本地编译）
 
-1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.2.1-macOS-arm64.dmg`（或 `.zip`）；
+1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.3.0-macOS-arm64.dmg`（或 `.zip`）；
 2. 打开 `.dmg`，将 `MarkLite.app` 拖入 `Applications` 文件夹；
 3. **首次打开解除 macOS 隔离提示**（因采用开源免费自签名，只需在终端执行一次）：
    ```bash
@@ -118,7 +119,7 @@ cp -R build/MarkLite.app /Applications/
 ```text
 marklite/
 ├── native/                              # Swift 6 + AppKit + WKWebView 原生层（零第三方依赖）
-│   ├── Info.plist                       # v0.2.1 多格式文件关联 (.md/.json/.txt/.html/代码)
+│   ├── Info.plist                       # v0.3.0 多格式文件关联 (.md/.json/.txt/.html/代码)
 │   └── Sources/MarkLite/
 │       ├── main.swift                   # 单实例 AppDelegate、原生菜单栏 (⌘T/⌘W/⌘Y) 与文件打开路由
 │       ├── MainWindowController.swift   # 毛玻璃窗口、全格式文件/文件夹/图片拖拽拦截、安全资源协议

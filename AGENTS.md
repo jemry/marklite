@@ -19,3 +19,10 @@
 3. **TypeScript 严格类型检查**（`npx tsc --noEmit`）；
 4. **Vitest 单元测试全通过**（`npm test`）；
 5. **Swift 原生层语法检查**（`swiftc -typecheck`）。
+
+## 四、E2E 与无头截图约定
+- **Playwright 独立脚本通道与异步开签时序** → 独立 Node/Playwright 脚本启动浏览器须与 `web/playwright.config.ts` 对齐显式传 `chromium.launch({ channel: 'chrome' })`（避免缺少独立 `chromium_headless_shell` 报错）；批量调用 `window.__mlEvent('openFile', { path })` 打开多格式标签页时必须逐个串行等待落定，禁止同步循环连发导致异步标签切换竞态覆盖当前激活视图。
+
+---
+
+**最后更新**: 2026-12-15 19:57:54 CST
