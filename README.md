@@ -2,7 +2,7 @@
 
 > 轻量、极速、贴合 macOS 原生美学的类 Typora 多标签文档工作台 —— 原生支持 Markdown / JSON / TXT / 代码高亮与 HTML 沙箱预览，内置防丢版本时间机器、多模型 AI 总结解释与零污染划词批注。
 
-![Version](https://img.shields.io/badge/Version-v0.2.0-169460)
+![Version](https://img.shields.io/badge/Version-v0.2.1-007AFF)
 ![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-6-F05138?logo=swift)
 ![DMG Size](https://img.shields.io/badge/DMG-~4.1%20MB%20(App%20~7.4%20MB)-34C759)
@@ -19,7 +19,7 @@
 - **极速轻量（DMG 仅 ~4.1 MB / App ~7.4 MB）**：采用 **Swift 6 + AppKit + 系统 WKWebView** 混合架构，零第三方 Swift 依赖、不捆绑冗余 Chromium，冷启动毫秒级响应，10 秒即可本地编译出原生 `.app`。
 - **Notepad++ 风格多开标签页**：支持单窗口并行打开多份不同格式文档（`⌘T` / `⌘N` 新建、`⌘W` 关闭、`⌃Tab` 或 `⌘⇧[` / `⌘⇧]` 顺序切签、`⌘1~9` 直达标签），重复打开同一路径自动聚焦去重；退出或关闭时自动持久化会话与**未保存草稿**（`~/.marklite/session.json`），下次启动无损恢复。
 - **纯正 macOS 原生交互**：
-  - `NSVisualEffectView` 原生毛玻璃侧边栏 + **macOS 系统设置风格浅色毛玻璃偏好设置窗口（`⌘,`）**；
+  - `NSVisualEffectView` 原生毛玻璃侧边栏 + **macOS 原生顶部图标页签毛玻璃偏好设置窗口（`⌘,`）**；
   - **双击顶部标题栏 / 标签栏空白区**原生放大铺满屏幕或还原窗口（自动遵循系统「双击窗口标题栏」偏好），按住移动 `≥4pt` 丝滑拖动窗口；
   - 支持直接从 Finder / 桌面 / IDE **拖拽单文件、多文件、文件夹或图片**进入窗口即开；
   - **左下角合一实时字数统计**：常态显示全文总字数与总行数，划选任意正文、代码或预览内容时实时切换为 **`已选 X / Y 字`**（跨行同步显示 `已选 M / N 行`）。
@@ -48,8 +48,8 @@
 ### 5. 零污染划词批注与多模型 AI 工作流
 - **零挤压划词批注**：选中任意文本右键即可标红（`⌘⇧R`）、标蓝（`⌘⇧B`）、荧光高亮（`⌘⇧H`）、波浪下划线（`⌘⇧U`）、毛玻璃悬浮框写评论（`⌘⇧M`）、打标签（`⌘⇧T`）、加书签（`⌘D`）或让 AI 生成术语解释（`⌘⇧E`）。
 - **严格零污染铁律**：Markdown 支持「尾部隐藏注释块 `<!-- marklite-annotations: {...} -->`」或「外部侧存」；**JSON / TXT / 代码文件强制锁定外部侧存**（SHA-256 键隔离在 `~/.marklite/annotations/`），确保原文件 100% 合法且零额外字符。
-- **macOS 毛玻璃多模型设置中心（`⌘,`）**：
-  - 采用「左磨砂导航 + 左列表右白卡详情分栏」原生布局，内置 **DeepSeek / OpenAI / 硅基流动 / 本地 Ollama** 一键填充胶囊；
+- **macOS 原生顶部页签偏好设置中心（`⌘,`）**：
+  - 对标 Safari / 访达 / Raycast 等 macOS 原生应用偏好设置，采用**「顶部一体化毛玻璃图标页签栏（`NSToolbar` 风格，支持 `←` / `→` 方向键循环切换与 `0ms` 瞬时响应）+ 主从列表白卡详情分栏 / 居中分组白卡」**布局，内置 **DeepSeek / OpenAI / 硅基流动 / 本地 Ollama** 一键填充胶囊；
   - 请求走 Swift 原生 `URLSession` SSE 流式直连免跨域，支持 **`⚡ 测试连接` 实时探测往返耗时**；API Key 默认掩码保护（支持 `👁 显示明文` 切换），本机配置文件强制锁定 **`0600` 权限**；
   - 支持自定义多条右键 **AI 指令模板**（可单独绑定专属模型、选区/全文范围、插入下方/替换选中/仅预览模式），写回正文自动解析渲染完整 GFM 富表格与多级标题块。
 
@@ -57,7 +57,7 @@
 
 ## 界面实景预览
 
-| Night 深色主题 + 多标签 + 右侧 Copilot | macOS 原生浅色毛玻璃偏好设置窗口 (`⌘,`) |
+| Night 深色主题 + 多标签 + 右侧 Copilot | macOS 原生顶部页签毛玻璃偏好设置窗口 (`⌘,`) |
 | :---: | :---: |
 | ![Night + Copilot](docs/screenshots/02-editor-night-copilot.png) | ![Frosted Glass Settings](docs/screenshots/03-settings-ai.png) |
 
@@ -84,7 +84,7 @@
 
 ## 下载与安装（macOS 13+，无需本地编译）
 
-1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.2.0-macOS-arm64.dmg`（或 `.zip`）；
+1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.2.1-macOS-arm64.dmg`（或 `.zip`）；
 2. 打开 `.dmg`，将 `MarkLite.app` 拖入 `Applications` 文件夹；
 3. **首次打开解除 macOS 隔离提示**（因采用开源免费自签名，只需在终端执行一次）：
    ```bash
@@ -114,7 +114,7 @@ cp -R build/MarkLite.app /Applications/
 ```text
 marklite/
 ├── native/                              # Swift 6 + AppKit + WKWebView 原生层（零第三方依赖）
-│   ├── Info.plist                       # v0.2.0 多格式文件关联 (.md/.json/.txt/.html/代码)
+│   ├── Info.plist                       # v0.2.1 多格式文件关联 (.md/.json/.txt/.html/代码)
 │   └── Sources/MarkLite/
 │       ├── main.swift                   # 单实例 AppDelegate、原生菜单栏 (⌘T/⌘W/⌘Y) 与文件打开路由
 │       ├── MainWindowController.swift   # 毛玻璃窗口、全格式文件/文件夹/图片拖拽拦截、安全资源协议
@@ -137,7 +137,7 @@ marklite/
 │       │   └── __tests__/               # Vitest 单元测试 (core.test.ts) + fast-check 属性测试 (properties.test.ts)
 │       ├── ai/
 │       │   ├── AiService.ts             # 多模型流式对话管理
-│       │   └── ConfigModal.ts           # macOS 原生浅色毛玻璃偏好设置窗口（左列表右白卡分栏 + 连通性检测）
+│       │   └── ConfigModal.ts           # macOS 原生顶部页签毛玻璃偏好设置窗口（主从列表白卡分栏 + 连通性检测）
 │       ├── utils/security.ts            # HTML 转义与外部 URL / 本地媒体资源白名单校验
 │       └── styles/                      # macOS 原生浅色毛玻璃样式系统与 Typora GitHub/Night 双主题
 ├── scripts/

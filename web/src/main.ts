@@ -2429,10 +2429,12 @@ document.getElementById('btn-code-wrap')!.addEventListener('click', () => {
   void persistConfig({ ...config, wordWrap: !config.wordWrap });
 });
 
-// Settings modal (macOS Native Frosted Glass SettingsWindow)
+// Settings modal (macOS Native Frosted Glass SettingsWindow — Top Toolbar Tabs)
 function renderActiveSettingsPane() {
   document.querySelectorAll<HTMLButtonElement>('[data-cfg-tab]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.cfgTab === settingsTab);
+    const isActive = b.dataset.cfgTab === settingsTab;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-selected', isActive ? 'true' : 'false');
   });
   renderSettingsModal(settingsBodyEl, config, settingsTab, {
     onChange: (next) => void persistConfig(next),
@@ -2456,9 +2458,22 @@ settingsModalEl.addEventListener('click', (e) => {
     syncPopOpenClass();
   }
 });
-document.querySelectorAll<HTMLButtonElement>('[data-cfg-tab]').forEach(btn => {
+const cfgTabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cfg-tab]'));
+cfgTabButtons.forEach((btn, idx) => {
   btn.addEventListener('click', () => {
     settingsTab = btn.dataset.cfgTab as SettingsTabId;
+    renderActiveSettingsPane();
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % cfgTabButtons.length
+        : (idx - 1 + cfgTabButtons.length) % cfgTabButtons.length;
+    const nextBtn = cfgTabButtons[nextIdx];
+    nextBtn.focus();
+    settingsTab = nextBtn.dataset.cfgTab as SettingsTabId;
     renderActiveSettingsPane();
   });
 });

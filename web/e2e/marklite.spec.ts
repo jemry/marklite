@@ -462,10 +462,11 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     );
     expect(zoomCountAfterTitle).toBe(1);
 
-    // 2. Open macOS Frosted Glass Settings Window (⌘,) and verify Master-Detail & Grouped White Cards
+    // 2. Open macOS Frosted Glass Settings Window (⌘,) and verify Top Toolbar Tabs, Master-Detail & Grouped White Cards
     await page.click('#btn-settings');
     await expect(page.locator('#ml-settings-modal .ml-settings-dialog')).toBeVisible();
-    await expect(page.locator('.ml-cfg-sidebar')).toBeVisible();
+    await expect(page.locator('.ml-cfg-topbar .ml-cfg-tabbar')).toBeVisible();
+    await expect(page.locator('[data-cfg-tab="providers"]')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#settings-stage-title')).toHaveText('模型服务池');
 
     // Test live connectivity check on Mock-AI-Engine

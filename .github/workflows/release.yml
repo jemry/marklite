@@ -52,7 +52,7 @@ jobs:
           NOTES="## MarkLite ${TAG} (macOS Apple Silicon)
 
           - 支持多开标签页（会话自动恢复）、多格式分流（Markdown / JSON 校验格式化 / TXT / 代码高亮 / HTML 零权限沙箱预览）
-          - 内置本地防丢版本历史（⌘Y 红绿行级 Diff 与无损回退）、左下角实时选中字数、全场景图片粘贴拖拽与 macOS 原生浅色毛玻璃设置窗口
+          - 内置本地防丢版本历史（⌘Y 红绿行级 Diff 与无损回退）、左下角实时选中字数、全场景图片粘贴拖拽与 macOS 原生顶部页签毛玻璃偏好设置窗口（⌘,）
           - 首次打开若 macOS Gatekeeper 提示「无法验证开发者 / 已损坏」，请在终端执行一次：
           \`\`\`bash
           xattr -cr /Applications/MarkLite.app

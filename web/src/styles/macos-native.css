@@ -641,13 +641,13 @@ html, body {
 .ml-modal-hd .ml-seg { margin-bottom: 0; }
 .ml-modal-body { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 
-/* SettingsWindow: Two-Pane Native Frosted Sidebar + Stage */
+/* SettingsWindow: Native macOS Preferences Window with Top Unified Icon-Tab Toolbar */
 .ml-settings-dialog {
-  width: min(880px, 95vw);
+  width: min(820px, 94vw);
   height: min(600px, 87vh);
   max-height: 88vh;
-  flex-direction: row;
-  border-radius: 20px;
+  flex-direction: column;
+  border-radius: 16px;
   background: var(--cfg-shell-bg);
   backdrop-filter: saturate(190%) blur(34px);
   -webkit-backdrop-filter: saturate(190%) blur(34px);
@@ -656,99 +656,141 @@ html, body {
     0 28px 72px rgba(0, 0, 0, 0.24),
     0 0 0 0.5px rgba(0, 0, 0, 0.14);
 }
-.ml-cfg-sidebar {
-  width: 214px; flex-shrink: 0;
+
+.ml-cfg-topbar {
+  flex-shrink: 0;
   background: var(--cfg-side-bg);
   backdrop-filter: saturate(190%) blur(30px);
   -webkit-backdrop-filter: saturate(190%) blur(30px);
-  border-right: 1px solid var(--cfg-hairline);
-  padding: 16px 12px 14px;
-  display: flex; flex-direction: column;
-}
-.ml-cfg-brand {
-  display: flex; align-items: center; gap: 10px;
-  padding: 2px 6px 14px;
-  margin-bottom: 6px;
   border-bottom: 1px solid var(--cfg-hairline);
+  display: flex;
+  flex-direction: column;
 }
-.ml-cfg-app-badge {
-  width: 32px; height: 32px; border-radius: 9px;
-  background: linear-gradient(145deg, #169460, #0d744a);
-  color: #fff; font-weight: 800; font-size: 15px;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 3px 8px rgba(22, 148, 96, 0.28), inset 0 1px 0 rgba(255,255,255,0.35);
+.ml-cfg-titlebar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 16px 3px;
 }
-.ml-cfg-brand-title { font-size: 13.5px; font-weight: 700; color: var(--ink-1); line-height: 1.2; }
-.ml-cfg-brand-sub { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
-
-.ml-cfg-nav {
-  display: flex; flex-direction: column; gap: 3px;
-  flex: 1;
+.ml-cfg-tb-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
-.ml-cfg-nav-item {
-  width: 100%; border: 0; background: transparent;
-  display: flex; align-items: center; gap: 9px;
-  padding: 7px 9px; border-radius: 9px;
-  color: var(--ink-1); font: 500 13px/1.2 var(--font-ui);
-  cursor: pointer; text-align: left; position: relative;
-  transition: background .1s ease;
-}
-.ml-cfg-nav-item:hover { background: var(--surface-hover); }
-.ml-cfg-nav-item.active {
-  background: var(--glass-emerald-soft);
-  color: var(--glass-emerald-deep);
-  font-weight: 600;
-}
-.ml-cfg-nav-item.active::before {
-  content: "";
-  position: absolute; left: 2px; top: 7px; bottom: 7px; width: 3.5px;
-  border-radius: 99px; background: var(--glass-emerald);
-}
-.ml-cfg-ico {
-  width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
-  display: inline-flex; align-items: center; justify-content: center;
+.ml-cfg-mini-badge {
+  width: 19px;
+  height: 19px;
+  border-radius: 5.5px;
+  background: linear-gradient(145deg, #007AFF, #0059D6);
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28);
+  font-weight: 800;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 1px 3px rgba(0, 122, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.32);
 }
-.ml-cfg-ico svg { width: 13px; height: 13px; }
-.ml-cfg-ico.emerald { background: linear-gradient(180deg, #1ea870, #169460); }
-.ml-cfg-ico.purple { background: linear-gradient(180deg, #9d5ce0, #8344c4); }
-.ml-cfg-ico.blue { background: linear-gradient(180deg, #328ef2, #1d74d8); }
-.ml-cfg-ico.amber { background: linear-gradient(180deg, #f59e0b, #d97706); }
-
-.ml-cfg-side-foot {
-  padding-top: 10px;
-  border-top: 1px solid var(--cfg-hairline);
+.ml-cfg-tb-brand {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
 }
-.ml-cfg-shield {
-  font-size: 11px; font-weight: 600; color: var(--glass-emerald-deep);
-  background: var(--glass-emerald-soft);
-  padding: 5px 9px; border-radius: 8px;
+.ml-cfg-tb-center {
   text-align: center;
+}
+.ml-cfg-window-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-1);
+  letter-spacing: -0.01em;
+}
+.ml-cfg-tb-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ml-cfg-shield-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--glass-emerald-deep);
+  background: var(--glass-emerald-soft);
+  padding: 3px 9px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.ml-cfg-done-btn {
+  padding: 3.5px 13px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Native macOS NSToolbar Preference Icon-Tabs */
+.ml-cfg-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 2px 16px 8px;
+}
+.ml-cfg-tab {
+  min-width: 88px;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  padding: 6px 14px 5px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.ml-cfg-tab:hover {
+  background: var(--surface-hover);
+  color: var(--ink-1);
+}
+.ml-cfg-tab.active {
+  background: rgba(0, 0, 0, 0.065);
+  color: var(--mac-accent);
+}
+:root[data-theme="night"] .ml-cfg-tab.active {
+  background: rgba(255, 255, 255, 0.11);
+  color: var(--mac-accent);
+}
+.ml-cfg-tab-ico {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ml-cfg-tab-ico svg {
+  width: 21px;
+  height: 21px;
+}
+.ml-cfg-tab-label {
+  font: 500 11.5px/1.15 var(--font-ui);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.ml-cfg-tab.active .ml-cfg-tab-label {
+  font-weight: 600;
 }
 
 .ml-cfg-stage {
-  flex: 1; min-width: 0;
+  flex: 1; min-width: 0; min-height: 0;
   display: flex; flex-direction: column;
   background: var(--cfg-stage-bg);
-}
-.ml-cfg-stage-hd {
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--cfg-hairline);
-  background: rgba(255, 255, 255, 0.36);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  flex-shrink: 0;
-}
-:root[data-theme="night"] .ml-cfg-stage-hd {
-  background: rgba(255, 255, 255, 0.03);
-}
-.ml-cfg-stage-title { font-size: 15px; font-weight: 700; color: var(--ink-1); }
-.ml-cfg-stage-sub { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
-.ml-cfg-done-btn {
-  padding: 5px 14px; border-radius: 99px; font-weight: 600;
-  white-space: nowrap; flex-shrink: 0;
 }
 .ml-cfg-stage-body {
   flex: 1; min-height: 0;
@@ -762,7 +804,7 @@ html, body {
   display: flex;
 }
 .ml-mac-master {
-  width: 242px; flex-shrink: 0;
+  width: 254px; flex-shrink: 0;
   background: var(--cfg-master-bg);
   border-right: 1px solid var(--cfg-hairline);
   display: flex; flex-direction: column;
@@ -781,8 +823,8 @@ html, body {
   cursor: pointer; white-space: nowrap;
 }
 .ml-mac-tpl-chip:hover {
-  border-color: var(--glass-emerald);
-  color: var(--glass-emerald-deep);
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
 }
 .ml-mac-master-hd-hint {
   padding: 10px 12px 7px;
@@ -839,8 +881,8 @@ html, body {
 }
 :root[data-theme="night"] .ml-mac-add-btn { background: rgba(255,255,255,0.04); }
 .ml-mac-add-btn:hover {
-  border-color: var(--glass-emerald);
-  color: var(--glass-emerald-deep);
+  border-color: var(--mac-accent);
+  color: var(--mac-accent);
 }
 
 .ml-mac-detail {
@@ -860,10 +902,13 @@ html, body {
 /* Grouped White Cards (macos-frosted-glass-ui Section 3.1) */
 .ml-mac-form-scroll {
   flex: 1; min-height: 0; overflow-y: auto;
-  padding: 16px 20px 22px;
+  padding: 18px 24px 24px;
   display: flex; flex-direction: column; gap: 16px;
 }
-.ml-mac-group { display: flex; flex-direction: column; gap: 6px; }
+.ml-mac-group {
+  display: flex; flex-direction: column; gap: 6px;
+  width: 100%; max-width: 680px; margin: 0 auto;
+}
 .ml-mac-group-title {
   font-size: 11.5px; font-weight: 700; color: var(--ink-3);
   padding: 0 4px; letter-spacing: 0.01em;
@@ -933,8 +978,8 @@ html, body {
 }
 .ml-mono-input { font-family: var(--font-mono); font-size: 12px; }
 .ml-field:focus {
-  border-color: var(--glass-emerald);
-  box-shadow: 0 0 0 2.5px var(--glass-emerald-soft);
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 2.5px var(--mac-accent-soft);
 }
 
 /* Native macOS Theme Preview Tiles */
@@ -950,8 +995,8 @@ html, body {
 }
 .ml-theme-tile:hover { border-color: var(--border-strong); }
 .ml-theme-tile.active {
-  border-color: var(--glass-emerald);
-  box-shadow: 0 0 0 2.5px var(--glass-emerald-soft);
+  border-color: var(--mac-accent);
+  box-shadow: 0 0 0 2.5px var(--mac-accent-soft);
   background: var(--cfg-card-bg);
 }
 .ml-theme-preview {
@@ -972,7 +1017,7 @@ html, body {
 .ml-tp-bar span:nth-child(3) { background: #28c840; }
 .ml-tp-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; }
 .ml-tp-line { height: 5px; border-radius: 99px; background: rgba(120,128,140,0.24); width: 88%; }
-.ml-tp-line.h { width: 48%; height: 6px; background: #169460; }
+.ml-tp-line.h { width: 48%; height: 6px; background: var(--mac-accent); }
 .ml-tp-line.short { width: 65%; }
 .ml-theme-meta {
   display: flex; align-items: center; justify-content: space-between;
@@ -980,7 +1025,7 @@ html, body {
 }
 .ml-theme-name { font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
 .ml-theme-check { font-size: 11px; font-weight: 600; color: var(--ink-3); }
-.ml-theme-tile.active .ml-theme-check { color: var(--glass-emerald-deep); }
+.ml-theme-tile.active .ml-theme-check { color: var(--mac-accent); }
 
 /* Native macOS Sliding Toggle Switch & Capsule Segmented Control */
 .ml-mac-switch {
@@ -989,7 +1034,7 @@ html, body {
   padding: 2px; cursor: pointer; position: relative; flex-shrink: 0;
   transition: background .16s ease;
 }
-.ml-mac-switch.on { background: var(--glass-emerald); }
+.ml-mac-switch.on { background: var(--mac-accent); }
 .ml-mac-switch-knob {
   display: block; width: 18px; height: 18px; border-radius: 50%;
   background: #ffffff;
