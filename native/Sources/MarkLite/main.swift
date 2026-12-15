@@ -4,11 +4,19 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var mainController: MainWindowController?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        setupMainMenu()
+    private func ensureMainController() -> MainWindowController {
+        if let existing = mainController {
+            return existing
+        }
         let controller = MainWindowController()
         mainController = controller
         controller.showWindow(nil)
+        return controller
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
+        let controller = ensureMainController()
         NSApp.activate(ignoringOtherApps: true)
 
         // Support launching with a .md file argument from terminal
@@ -20,12 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first else { return }
-        if mainController == nil {
-            let controller = MainWindowController()
-            mainController = controller
-            controller.showWindow(nil)
-        }
-        mainController?.openFile(path: url.path)
+        let controller = ensureMainController()
+        controller.openFile(path: url.path)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
