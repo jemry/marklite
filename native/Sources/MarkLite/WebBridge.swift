@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import CryptoKit
 import Foundation
 import UniformTypeIdentifiers
@@ -6,6 +7,13 @@ import WebKit
 
 @MainActor
 final class WebBridge: NSObject, WKScriptMessageHandler {
+    /// FSEvents watcher for the active project root (P2): pushes changed directories to the web layer
+    private lazy var fsWatcher = ProjectFSWatcher { [weak self] root, relPaths in
+        Task { @MainActor in
+            self?.emitEvent("fsChanged", payload: ["root": root, "paths": relPaths])
+        }
+    }
+
     weak var webView: WKWebView?
     weak var window: NSWindow?
     var onReady: (() -> Void)?
@@ -389,6 +397,171 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "loadProjects":
+            let projectsUrl = configDir.appendingPathComponent("projects.json")
+            if let data = try? Data(contentsOf: projectsUrl),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                resolve(id: id, ok: true, data: obj)
+            } else {
+                resolve(id: id, ok: true, data: [:])
+            }
+
+        case "saveProjects":
+            let projectsUrl = configDir.appendingPathComponent("projects.json")
+            if let registry = payload["registry"],
+               let data = try? JSONSerialization.data(withJSONObject: registry, options: [.prettyPrinted]) {
+                writeRestrictedFile(data: data, to: projectsUrl)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "createEntry":
+            let fm = FileManager.default
+            guard let root = payload["root"] as? String,
+                  let path = payload["path"] as? String,
+                  let kind = payload["kind"] as? String,
+                  isStrictlyInsideRoot(root: root, path: path) else {
+                resolve(id: id, ok: false, data: "目标路径不在当前项目内")
+                return
+            }
+            if fm.fileExists(atPath: path) {
+                resolve(id: id, ok: false, data: "同名文件或文件夹已存在")
+                return
+            }
+            do {
+                if kind == "dir" {
+                    try fm.createDirectory(atPath: path, withIntermediateDirectories: false)
+                } else {
+                    let content = (payload["content"] as? String) ?? ""
+                    // .withoutOverwriting: never clobber a file created between the check above and this write
+                    try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+                }
+                resolve(id: id, ok: true, data: ["ok": true, "path": path])
+            } catch {
+                resolve(id: id, ok: false, data: "新建失败：\(error.localizedDescription)")
+            }
+
+        case "renamePath":
+            let fm = FileManager.default
+            guard let root = payload["root"] as? String,
+                  let from = payload["from"] as? String,
+                  let to = payload["to"] as? String,
+                  isStrictlyInsideRoot(root: root, path: from),
+                  isStrictlyInsideRoot(root: root, path: to) else {
+                resolve(id: id, ok: false, data: "只能重命名当前项目内的文件或文件夹")
+                return
+            }
+            // Compare canonical parents: standardizedFileURL strips /private only for paths that exist,
+            // so an existing `from` and a not-yet-existing `to` would otherwise disagree (/tmp vs /private/tmp)
+            let fromParent = (canonicalEntryPath(from) as NSString).deletingLastPathComponent
+            let toParent = (canonicalEntryPath(to) as NSString).deletingLastPathComponent
+            guard fromParent == toParent else {
+                resolve(id: id, ok: false, data: "只能在同一目录内重命名")
+                return
+            }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: from, isDirectory: &isDir) else {
+                resolve(id: id, ok: false, data: "原文件不存在，可能已被移动或删除")
+                return
+            }
+            // Case-only rename (a.md -> A.md) on case-insensitive APFS reports the target as existing
+            let caseOnly = from != to && from.lowercased() == to.lowercased()
+            if fm.fileExists(atPath: to) && !caseOnly {
+                resolve(id: id, ok: false, data: "同名文件或文件夹已存在")
+                return
+            }
+            // Metadata keys depend on path standardization, which differs once a path stops existing:
+            // capture every old key BEFORE moving, while the files are still there
+            var relFiles: [String] = [""]
+            if isDir.boolValue {
+                relFiles = []
+                if let walker = fm.enumerator(atPath: from) {
+                    while let rel = walker.nextObject() as? String {
+                        var childIsDir: ObjCBool = false
+                        if fm.fileExists(atPath: (from as NSString).appendingPathComponent(rel), isDirectory: &childIsDir),
+                           !childIsDir.boolValue {
+                            relFiles.append(rel)
+                        }
+                    }
+                }
+            }
+            let join = { (base: String, rel: String) in rel.isEmpty ? base : (base as NSString).appendingPathComponent(rel) }
+            let oldKeys = relFiles.map { metadataKeys(for: join(from, $0)) }
+            do {
+                if caseOnly {
+                    let tmp = from + ".marklite-rename-\(UUID().uuidString.prefix(8))"
+                    try fm.moveItem(atPath: from, toPath: tmp)
+                    try fm.moveItem(atPath: tmp, toPath: to)
+                } else {
+                    try fm.moveItem(atPath: from, toPath: to)
+                }
+            } catch {
+                resolve(id: id, ok: false, data: "重命名失败：\(error.localizedDescription)")
+                return
+            }
+            // Version history & sidecar annotations are keyed by path: carry them over to the new path(s)
+            for (i, rel) in relFiles.enumerated() {
+                migratePathKeyedMetadata(old: oldKeys[i], new: metadataKeys(for: join(to, rel)))
+            }
+            resolve(id: id, ok: true, data: ["ok": true, "path": to])
+
+        case "trashPath":
+            guard let root = payload["root"] as? String,
+                  let path = payload["path"] as? String,
+                  isStrictlyInsideRoot(root: root, path: path) else {
+                resolve(id: id, ok: false, data: "只能删除当前项目内的文件或文件夹")
+                return
+            }
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                resolve(id: id, ok: true, data: ["ok": true])
+            } catch {
+                resolve(id: id, ok: false, data: "移到废纸篓失败：\(error.localizedDescription)")
+            }
+
+        case "searchProject":
+            guard let root = payload["root"] as? String, !root.isEmpty,
+                  let query = payload["query"] as? String, !query.isEmpty else {
+                resolve(id: id, ok: false, data: "缺少搜索参数")
+                return
+            }
+            var rootIsDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: root, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+                resolve(id: id, ok: false, data: "项目目录不存在")
+                return
+            }
+            let limits = payload["limits"] as? [String: Any] ?? [:]
+            let params = ProjectSearchParams(
+                root: root,
+                query: query,
+                caseSensitive: (payload["caseSensitive"] as? Bool) ?? false,
+                exts: Set(((payload["exts"] as? [String]) ?? []).map { $0.lowercased() }),
+                ignoredDirs: Set((payload["ignoredDirs"] as? [String]) ?? []),
+                maxMatches: (limits["maxMatches"] as? Int) ?? 500,
+                maxFiles: (limits["maxFiles"] as? Int) ?? 200,
+                maxFileBytes: (limits["maxFileBytes"] as? Int) ?? 2 * 1024 * 1024
+            )
+            // Scan off the main thread so a large project never freezes the UI
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let result = ProjectSearcher.run(params)
+                guard let bridge = self else { return }
+                await bridge.deliverSearchResult(id: id, result: result)
+            }
+
+        case "watchProject":
+            var rootIsDir: ObjCBool = false
+            guard let root = payload["root"] as? String,
+                  FileManager.default.fileExists(atPath: root, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+                fsWatcher.stop()
+                resolve(id: id, ok: false, data: "项目目录不存在")
+                return
+            }
+            fsWatcher.start(root: root)
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "unwatchProject":
+            fsWatcher.stop()
+            resolve(id: id, ok: true, data: ["ok": true])
+
         case "loadSidecarAnnotations":
             let rawPath = (payload["path"] as? String) ?? ""
             let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
@@ -543,6 +716,54 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
         ]
     }
 
+    private func deliverSearchResult(id: String, result: ProjectSearchResult) {
+        resolve(id: id, ok: true, data: [
+            "matches": result.hits.map {
+                ["path": $0.path, "line": $0.line, "column": $0.column,
+                 "length": $0.length, "occurrence": $0.occurrence, "text": $0.text] as [String: Any]
+            },
+            "fileCount": result.fileCount,
+            "truncated": result.truncated
+        ])
+    }
+
+    /// Canonical form of `path`: symlinks resolved in the parent only, so a not-yet-existing leaf still
+    /// canonicalizes and a symlink leaf itself (rather than its target) is what gets renamed/trashed.
+    private func canonicalEntryPath(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        return (parent as NSString).appendingPathComponent(url.lastPathComponent)
+    }
+
+    /// True when `path` lies strictly inside `root` (never the root itself), after resolving symlinks.
+    private func isStrictlyInsideRoot(root: String, path: String) -> Bool {
+        guard !root.isEmpty, !path.isEmpty else { return false }
+        let r = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath().path
+        let p = canonicalEntryPath(path)
+        guard p != r else { return false }
+        let prefix = r.hasSuffix("/") ? r : r + "/"
+        return p.hasPrefix(prefix)
+    }
+
+    private func metadataKeys(for path: String) -> (history: String, sidecar: String) {
+        (resolveHistoryFileKey(path), safeSidecarKey(path: path))
+    }
+
+    private func migratePathKeyedMetadata(old: (history: String, sidecar: String), new: (history: String, sidecar: String)) {
+        let fm = FileManager.default
+        let annDir = configDir.appendingPathComponent("annotations", isDirectory: true)
+        let pairs: [(URL, URL)] = [
+            (historyDir.appendingPathComponent("\(old.history).json"),
+             historyDir.appendingPathComponent("\(new.history).json")),
+            (annDir.appendingPathComponent("\(old.sidecar).json"),
+             annDir.appendingPathComponent("\(new.sidecar).json"))
+        ]
+        for (src, dst) in pairs where fm.fileExists(atPath: src.path) {
+            if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
+            try? fm.moveItem(at: src, to: dst)
+        }
+    }
+
     private func resolveHistoryFileKey(_ rawKey: String) -> String {
         if rawKey.hasPrefix("draft_") {
             let safe = rawKey.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
@@ -681,5 +902,171 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
     private func legacySidecarKey(path: String) -> String {
         let clean = path.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
         return String(clean.suffix(120))
+    }
+}
+
+
+// MARK: - Project full-text search (P2)
+
+struct ProjectSearchParams: Sendable {
+    let root: String
+    let query: String
+    let caseSensitive: Bool
+    let exts: Set<String>
+    let ignoredDirs: Set<String>
+    let maxMatches: Int
+    let maxFiles: Int
+    let maxFileBytes: Int
+}
+
+struct ProjectSearchHit: Sendable {
+    let path: String
+    let line: Int
+    /// UTF-16 offset within `text`, matching JavaScript string indices
+    let column: Int
+    let length: Int
+    let occurrence: Int
+    let text: String
+}
+
+struct ProjectSearchResult: Sendable {
+    var hits: [ProjectSearchHit] = []
+    var fileCount = 0
+    var truncated = false
+}
+
+enum ProjectSearcher {
+    static let maxLineUnits = 500
+
+    static func run(_ p: ProjectSearchParams) -> ProjectSearchResult {
+        var result = ProjectSearchResult()
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey]
+        guard let walker = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: p.root),
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return result }
+        let options: NSString.CompareOptions = p.caseSensitive ? [] : [.caseInsensitive]
+
+        while let url = walker.nextObject() as? URL {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isDirectory == true {
+                if p.ignoredDirs.contains(url.lastPathComponent) { walker.skipDescendants() }
+                continue
+            }
+            guard values?.isRegularFile == true,
+                  p.exts.contains(url.pathExtension.lowercased()),
+                  (values?.fileSize ?? 0) <= p.maxFileBytes,
+                  let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
+
+            var occurrence = 0
+            var countedFile = false
+            for (idx, raw) in content.components(separatedBy: "\n").enumerated() {
+                var line = raw as NSString
+                if line.hasSuffix("\r") { line = line.substring(to: line.length - 1) as NSString }
+                var location = 0
+                while location < line.length {
+                    let found = line.range(of: p.query, options: options,
+                                           range: NSRange(location: location, length: line.length - location))
+                    if found.location == NSNotFound { break }
+                    if !countedFile {
+                        if result.fileCount >= p.maxFiles {
+                            result.truncated = true
+                            return result
+                        }
+                        countedFile = true
+                        result.fileCount += 1
+                    }
+                    let (text, column) = clip(line, found)
+                    result.hits.append(ProjectSearchHit(path: url.path, line: idx + 1, column: column,
+                                                        length: found.length, occurrence: occurrence, text: text))
+                    occurrence += 1
+                    if result.hits.count >= p.maxMatches {
+                        result.truncated = true
+                        return result
+                    }
+                    location = found.location + max(found.length, 1)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Cap very long lines around the match without splitting a composed character (e.g. emoji)
+    private static func clip(_ line: NSString, _ r: NSRange) -> (String, Int) {
+        if line.length <= maxLineUnits { return (line as String, r.location) }
+        let start = line.rangeOfComposedCharacterSequence(at: max(0, r.location - 100)).location
+        var end = min(line.length, max(start + maxLineUnits, r.location + r.length))
+        if end < line.length { end = line.rangeOfComposedCharacterSequence(at: end).location }
+        return (line.substring(with: NSRange(location: start, length: end - start)), r.location - start)
+    }
+}
+
+// MARK: - FSEvents watcher (P2)
+
+final class ProjectFSWatcher {
+    private var stream: FSEventStreamRef?
+    /// Root exactly as the web layer registered it (echoed back so stale events can be told apart)
+    private var root = ""
+    /// realpath(3) of the root: FSEvents reports resolved paths (e.g. /private/tmp, not /tmp)
+    private var realRoot = ""
+    private let onChange: (String, [String]) -> Void
+
+    init(onChange: @escaping (String, [String]) -> Void) {
+        self.onChange = onChange
+    }
+
+    private static func realPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// Event paths relative to the watched root ("" for the root itself); paths outside it are dropped
+    fileprivate func relativize(_ paths: [String]) -> [String] {
+        let base = realRoot.hasSuffix("/") ? realRoot : realRoot + "/"
+        return paths.compactMap { raw in
+            let p = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+            if p == realRoot { return "" }
+            return p.hasPrefix(base) ? String(p.dropFirst(base.count)) : nil
+        }
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start(root: String) {
+        stop()
+        self.root = root
+        self.realRoot = Self.realPath(root)
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil, release: nil, copyDescription: nil
+        )
+        let callback: FSEventStreamCallback = { _, info, count, eventPaths, _, _ in
+            guard let info else { return }
+            let watcher = Unmanaged<ProjectFSWatcher>.fromOpaque(info).takeUnretainedValue()
+            let paths = (unsafeBitCast(eventPaths, to: NSArray.self) as? [String]) ?? []
+            let rels = watcher.relativize(Array(paths.prefix(count)))
+            if !rels.isEmpty { watcher.onChange(watcher.root, rels) }
+        }
+        guard let created = FSEventStreamCreate(
+            kCFAllocatorDefault, callback, &context, [realRoot] as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3,
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
+        ) else { return }
+        FSEventStreamSetDispatchQueue(created, DispatchQueue.main)
+        FSEventStreamStart(created)
+        stream = created
+    }
+
+    func stop() {
+        guard let s = stream else { return }
+        FSEventStreamStop(s)
+        FSEventStreamInvalidate(s)
+        FSEventStreamRelease(s)
+        stream = nil
     }
 }

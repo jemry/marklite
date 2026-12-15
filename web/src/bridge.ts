@@ -1,5 +1,5 @@
 // Clean Promise-based Bridge between WKWebView (JS) and Native macOS Swift Shell
-import type { PersistedSession } from './tabs/TabManager';
+import { findMatchesInText } from './projects/ProjectSearch';
 
 export interface FileEntry {
   name: string;
@@ -175,10 +175,18 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
   }
   if (action === 'loadSession') {
     const raw = localStorage.getItem('marklite_session');
-    return (raw ? (JSON.parse(raw) as PersistedSession) : {}) as T;
+    return (raw ? (JSON.parse(raw) as unknown) : {}) as T;
   }
   if (action === 'saveSession') {
     localStorage.setItem('marklite_session', JSON.stringify(payload.session));
+    return { ok: true } as T;
+  }
+  if (action === 'loadProjects') {
+    const raw = localStorage.getItem('marklite_projects');
+    return (raw ? JSON.parse(raw) : {}) as T;
+  }
+  if (action === 'saveProjects') {
+    localStorage.setItem('marklite_projects', JSON.stringify(payload.registry));
     return { ok: true } as T;
   }
   if (action === 'readFile') {
@@ -221,6 +229,68 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     return entries as T;
+  }
+  if (action === 'searchProject') {
+    const root = String(payload.root || '').replace(/\/+$/, '');
+    const query = String(payload.query || '');
+    const exts = new Set(((payload.exts as string[]) || []).map(e => e.toLowerCase()));
+    const ignored = new Set((payload.ignoredDirs as string[]) || []);
+    const limits = (payload.limits || {}) as { maxMatches?: number; maxFiles?: number };
+    const maxMatches = limits.maxMatches ?? 500;
+    const maxFiles = limits.maxFiles ?? 200;
+    const vfs = readBrowserVfs();
+    const matches: unknown[] = [];
+    let fileCount = 0;
+    let truncated = false;
+    for (const path of Object.keys(vfs).sort()) {
+      if (!path.startsWith(`${root}/`)) continue;
+      const segs = path.slice(root.length + 1).split('/');
+      if (segs.some(seg => seg.startsWith('.') || ignored.has(seg))) continue;
+      if (!exts.has((path.split('.').pop() || '').toLowerCase())) continue;
+      const hits = findMatchesInText(vfs[path], query, Boolean(payload.caseSensitive));
+      if (!hits.length) continue;
+      if (fileCount >= maxFiles) { truncated = true; break; }
+      fileCount++;
+      for (const h of hits) {
+        if (matches.length >= maxMatches) { truncated = true; break; }
+        matches.push({ path, line: h.line, column: h.column, length: h.length, occurrence: h.occurrence, text: h.lineText });
+      }
+      if (truncated) break;
+    }
+    return { matches, fileCount, truncated } as T;
+  }
+  if (action === 'watchProject' || action === 'unwatchProject') {
+    // No file system to watch in the browser; E2E tests simulate `fsChanged` events directly
+    return { ok: true } as T;
+  }
+  // Project tree file operations: directories are implicit in the VFS (an empty one keeps a `.keep` marker)
+  if (action === 'createEntry' || action === 'renamePath' || action === 'trashPath') {
+    const vfs = readBrowserVfs();
+    const existsAt = (p: string) => p in vfs || Object.keys(vfs).some(k => k.startsWith(`${p}/`));
+    if (action === 'createEntry') {
+      const p = String(payload.path || '');
+      if (!p || existsAt(p)) throw new Error('同名文件或文件夹已存在');
+      if (payload.kind === 'dir') vfs[`${p}/.keep`] = '';
+      else vfs[p] = String(payload.content ?? '');
+    } else if (action === 'renamePath') {
+      const from = String(payload.from || '');
+      const to = String(payload.to || '');
+      if (!existsAt(from)) throw new Error('原文件不存在，可能已被移动或删除');
+      if (existsAt(to)) throw new Error('同名文件或文件夹已存在');
+      for (const k of Object.keys(vfs)) {
+        if (k === from || k.startsWith(`${from}/`)) {
+          vfs[to + k.slice(from.length)] = vfs[k];
+          delete vfs[k];
+        }
+      }
+    } else {
+      const p = String(payload.path || '');
+      for (const k of Object.keys(vfs)) {
+        if (k === p || k.startsWith(`${p}/`)) delete vfs[k];
+      }
+    }
+    writeBrowserVfs(vfs);
+    return { ok: true } as T;
   }
   if (action === 'loadSidecarAnnotations') {
     const key = `marklite_sidecar_${String(payload.path || '')}`;

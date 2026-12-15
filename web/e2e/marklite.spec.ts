@@ -23,7 +23,11 @@ async function seedVirtualWorkspace(page: Page) {
       '/workspace/metrics.json': '{"service":"marklite","qps":12800,"ok":true}',
       '/workspace/helper.js': 'export function sum(a, b) {\n  return a + b;\n}\n',
       '/workspace/server.txt': '2026-12-15 12:00:00 INFO Server started on port 8080\n2026-12-15 12:01:00 WARN High latency spike\n',
-      '/workspace/report.html': '<!doctype html><html><body><h1>Interactive HTML Report</h1><script>try { window.parent.__bridge_leaked = 1; } catch (e) {}</script></body></html>'
+      '/workspace/report.html': '<!doctype html><html><body><h1>Interactive HTML Report</h1><script>try { window.parent.__bridge_leaked = 1; } catch (e) {}</script></body></html>',
+      '/projects/alpha/README.md': '# Alpha README\n',
+      '/projects/alpha/docs/guide.md': '# Alpha Guide\n',
+      '/projects/alpha/node_modules/pkg/readme.md': '# should be hidden\n',
+      '/projects/beta/notes.md': '# Beta Notes\n'
     };
     localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
 
@@ -504,6 +508,276 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('#settings-body')).toContainText('纯净文本 / 表格分列复制');
     await page.keyboard.press('Escape');
     await expect(page.locator('#ml-settings-modal')).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('8. Project workspace: folder becomes project, expandable tree, per-project tab sets & restore after reload', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+
+    // A loose file opened before any project exists stays in the "loose" workspace
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    // Dropping a folder registers it as a project and switches to it with a fresh tab set
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('欢迎使用.md');
+
+    // Tree rooted at project: dirs first, node_modules hidden, lazy expand
+    const docsRow = page.locator('#files-list [data-dir-path="/projects/alpha/docs"]');
+    await expect(docsRow).toBeVisible();
+    await expect(page.locator('#files-list [data-dir-path="/projects/alpha/node_modules"]')).toHaveCount(0);
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]')).toHaveCount(0);
+    await docsRow.click();
+    await page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('guide.md');
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('alpha / docs /');
+    await page.locator('#files-list [data-file-path="/projects/alpha/README.md"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+
+    // Second project gets its own tab set
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/beta/' }));
+    await expect(page.locator('#project-name')).toHaveText('beta');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await page.locator('#files-list [data-file-path="/projects/beta/notes.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+
+    // Switch back via the popover: alpha's tabs and tree expansion are restored
+    await page.click('#btn-project-switch');
+    await expect(page.locator('#ml-project-pop')).toBeVisible();
+    await expect(page.locator('#ml-project-pop .ml-project-row')).toHaveCount(2);
+    await page.locator('#ml-project-pop .ml-project-row', { hasText: 'alpha' }).click();
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+    await expect(page.locator('#doc-title')).toHaveText('README.md');
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]')).toBeVisible();
+
+    // Loose workspace still holds the original file
+    await page.click('#btn-project-switch');
+    await page.locator('#ml-project-pop [data-project-id="__loose__"]').click();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    // Rename (display only) via ⌘⇧O popover
+    await page.keyboard.press('Meta+Shift+O');
+    await expect(page.locator('#ml-project-pop')).toBeVisible();
+    const betaRow = page.locator('#ml-project-pop .ml-project-row', { hasText: 'beta' });
+    await betaRow.hover();
+    await betaRow.locator('.ml-project-act[title^="改名"]').click();
+    await page.locator('.ml-project-rename').fill('Beta 知识库');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#ml-project-pop .ml-project-row', { hasText: 'Beta 知识库' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#ml-project-pop')).toBeHidden();
+
+    // Reload: registry + every project's session survive
+    await page.waitForTimeout(600);
+    await page.reload();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await page.click('#btn-project-switch');
+    await page.locator('#ml-project-pop .ml-project-row', { hasText: 'Beta 知识库' }).click();
+    await expect(page.locator('#project-name')).toHaveText('Beta 知识库');
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('Beta 知识库 /');
+
+    // Remove project: only unregisters, falls back to loose workspace
+    await page.click('#btn-project-switch');
+    const activeRow = page.locator('#ml-project-pop .ml-project-row.active');
+    await activeRow.hover();
+    await activeRow.locator('.ml-project-act.danger').click();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await page.click('#btn-project-switch');
+    await expect(page.locator('#ml-project-pop .ml-project-row')).toHaveCount(1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('9. Project tree file ops: create folder & file, name validation, rename dir remaps open tabs, trash closes tabs', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const vfsKeys = () => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('marklite_vfs') || '{}')));
+    const menuItem = (text: string) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: new RegExp(`${text}$`) });
+    const toast = page.locator('#ml-toast');
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Loose mode: no file-op entry point
+    await page.click('[data-side-tab="files"]');
+    await expect(page.locator('#btn-tree-new')).toBeHidden();
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('#btn-tree-new')).toBeVisible();
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click();
+    await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('guide.md');
+
+    // New folder at project root via header "＋"
+    await page.click('#btn-tree-new');
+    await menuItem('新建文件夹').click();
+    await page.locator('.ml-tree-input').fill('specs');
+    await page.keyboard.press('Enter');
+    const specsRow = page.locator('[data-dir-path="/projects/alpha/specs"]');
+    await expect(specsRow).toBeVisible();
+    expect(await vfsKeys()).toContain('/projects/alpha/specs/.keep');
+
+    // New file inside folder via right-click: default .md extension, auto-opened with a heading
+    await specsRow.click({ button: 'right' });
+    await expect(menuItem('重命名')).toBeVisible();
+    await menuItem('新建文件').click();
+    await page.locator('.ml-tree-input').fill('需求说明');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('需求说明.md');
+    await expect(page.locator('[data-file-path="/projects/alpha/specs/需求说明.md"]')).toBeVisible();
+    await expect(page.locator('.ProseMirror h1')).toHaveText('需求说明');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+
+    // Invalid & duplicate names: toast, editor stays open with the typed text
+    await specsRow.click({ button: 'right' });
+    await menuItem('新建文件').click();
+    await page.locator('.ml-tree-input').fill('.hidden');
+    await page.keyboard.press('Enter');
+    await expect(toast).toContainText('不能以 . 开头');
+    await expect(page.locator('.ml-tree-input')).toHaveValue('.hidden');
+    await page.locator('.ml-tree-input').fill('需求说明.md');
+    await page.keyboard.press('Enter');
+    await expect(toast).toContainText('已存在');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ml-tree-input')).toHaveCount(0);
+
+    // Rename folder: open tab inside it follows the new path
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click({ button: 'right' });
+    await menuItem('重命名').click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('docs');
+    await page.locator('.ml-tree-input').fill('guide-docs');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-dir-path="/projects/alpha/guide-docs"]')).toBeVisible();
+    await expect(page.locator('[data-file-path="/projects/alpha/guide-docs/guide.md"]')).toBeVisible();
+    await page.locator('.ml-tab-item', { hasText: 'guide.md' }).click();
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('alpha / guide-docs /');
+    const keys = await vfsKeys();
+    expect(keys).toContain('/projects/alpha/guide-docs/guide.md');
+    expect(keys).not.toContain('/projects/alpha/docs/guide.md');
+
+    // Rename file in place
+    await page.locator('[data-file-path="/projects/alpha/guide-docs/guide.md"]').click({ button: 'right' });
+    await menuItem('重命名').click();
+    await page.locator('.ml-tree-input').fill('handbook.md');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('handbook.md');
+    await expect(page.locator('.ml-tab-item', { hasText: 'handbook.md' })).toHaveCount(1);
+
+    // Trash cancelled -> nothing happens
+    await page.locator('[data-file-path="/projects/alpha/README.md"]').click({ button: 'right' });
+    const cancelDialog = page.waitForEvent('dialog');
+    await menuItem('移到废纸篓').click();
+    await (await cancelDialog).dismiss();
+    await expect(page.locator('#ml-tree-menu')).toBeHidden();
+    await expect(page.locator('[data-file-path="/projects/alpha/README.md"]')).toBeVisible();
+
+    // Trash confirmed on folder -> its open tab closes, keys removed
+    await specsRow.click({ button: 'right' });
+    const confirmDialog = page.waitForEvent('dialog');
+    await menuItem('移到废纸篓').click();
+    const dlg = await confirmDialog;
+    const dialogText = dlg.message();
+    await dlg.accept();
+    await expect(specsRow).toHaveCount(0);
+    expect(dialogText).toContain('将关闭 1 个已打开的标签');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    expect((await vfsKeys()).some(k => k.startsWith('/projects/alpha/specs'))).toBe(false);
+
+    // Persisted session reflects renamed path after reload
+    await page.waitForTimeout(600);
+    await page.reload();
+    await expect(page.locator('#doc-title')).toHaveText('handbook.md');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('10. Project full-text search (grouping, XSS-safe preview, case toggle, jump) & FS auto-refresh', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const status = page.locator('#project-search-status');
+    const writeVfs = (path: string, content: string) =>
+      page.evaluate(([p, c]) => {
+        const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+        v[p] = c;
+        localStorage.setItem('marklite_vfs', JSON.stringify(v));
+      }, [path, content]);
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Loose mode: ⌘⇧K opens the search pane with a hint
+    await page.keyboard.press('Meta+Shift+K');
+    await expect(page.locator('#pane-search')).toBeVisible();
+    await expect(status).toContainText('请先打开项目');
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click();
+
+    // An external app writes files: changes under ignored dirs do not refresh, project changes do
+    await writeVfs('/projects/alpha/docs/notes.md', '第一行\n  需求：<img src=x onerror="window.__xss=1"> 需求\n');
+    await writeVfs('/projects/alpha/data.json', '{\n  "service": "marklite",\n  "qps": 12800\n}\n');
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/alpha', paths: ['node_modules/pkg'] }));
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/other', paths: ['docs'] }));
+    await page.waitForTimeout(500);
+    await expect(page.locator('[data-file-path="/projects/alpha/docs/notes.md"]')).toHaveCount(0);
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/alpha', paths: ['docs', ''] }));
+    await expect(page.locator('[data-file-path="/projects/alpha/docs/notes.md"]')).toBeVisible();
+    await expect(page.locator('[data-file-path="/projects/alpha/data.json"]')).toBeVisible();
+
+    // Search: grouped by file, highlighted, rendered as text (no XSS)
+    await page.keyboard.press('Meta+Shift+K');
+    await page.locator('#project-search-input').fill('需求');
+    await expect(status).toHaveText('1 个文件中共 2 处匹配');
+    await expect(page.locator('.ml-search-file')).toHaveCount(1);
+    await expect(page.locator('.ml-search-file')).toContainText('docs/notes.md');
+    await expect(page.locator('#project-search-results mark')).toHaveCount(2);
+    await expect(page.locator('#project-search-results img')).toHaveCount(0);
+    await expect(page.locator('.ml-search-hit').first()).toContainText('<img src=x');
+    expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+
+    // Case toggle & ignored directories
+    await page.locator('#project-search-input').fill('alpha');
+    await expect(status).toHaveText('2 个文件中共 2 处匹配');
+    await page.click('#btn-search-case');
+    await expect(status).toHaveText('没有找到匹配内容');
+    await page.click('#btn-search-case');
+    await expect(status).toHaveText('2 个文件中共 2 处匹配');
+    await page.locator('#project-search-input').fill('should be hidden');
+    await expect(status).toHaveText('没有找到匹配内容');
+
+    // Jump: JSON is located precisely by line/column; Markdown opens with the find bar pre-filled
+    await page.locator('#project-search-input').fill('qps');
+    await page.locator('.ml-search-hit').first().click();
+    await expect(page.locator('#doc-title')).toHaveText('data.json');
+    const selected = await page.evaluate(() => {
+      const ta = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+      return ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    });
+    expect(selected).toBe('qps');
+
+    await page.locator('#project-search-input').fill('需求');
+    await page.locator('.ml-search-hit').nth(1).click();
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await expect(page.locator('#ml-find-bar')).toBeVisible();
+    await expect(page.locator('#find-input')).toHaveValue('需求');
+    // Counter follows the jumped-to (2nd) occurrence instead of resetting to 1
+    await expect(page.locator('#ml-find-bar')).toContainText('2/2');
 
     expect(errors).toEqual([]);
   });

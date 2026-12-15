@@ -73,9 +73,15 @@
     <div class="ml-workspace">
       <!-- Left Frosted Sidebar: Outline / Files / Annotations -->
       <aside class="ml-sidebar" id="ml-sidebar">
+        <button class="ml-project-switch" id="btn-project-switch" title="切换项目 (⌘⇧O)">
+          <span class="ml-project-icon">🗂</span>
+          <span class="ml-project-name" id="project-name">未归属文件</span>
+          <span class="ml-project-caret">▾</span>
+        </button>
         <div class="ml-seg" role="tablist">
           <button class="ml-seg-btn active" data-side-tab="outline">大纲</button>
           <button class="ml-seg-btn" data-side-tab="files">文件</button>
+          <button class="ml-seg-btn" data-side-tab="search">搜索</button>
           <button class="ml-seg-btn" data-side-tab="marks">标记 <span id="marks-count">0</span></button>
         </div>
 
@@ -87,11 +93,21 @@
           <div class="ml-files-hd">
             <span id="files-dir-name" class="ml-files-dir-path" title="当前目录">当前目录</span>
             <div style="display:flex;gap:4px;flex-shrink:0">
+              <button class="ml-mini-btn hidden" id="btn-tree-new" title="在项目根目录新建文件或文件夹">＋</button>
               <button class="ml-mini-btn" id="btn-reveal-dir" title="在 Finder 中打开当前目录">Finder</button>
               <button class="ml-mini-btn" id="btn-open-folder" title="切换文件夹">打开</button>
             </div>
           </div>
           <div id="files-list" class="ml-files-list"></div>
+        </div>
+
+        <div class="ml-side-pane hidden" id="pane-search">
+          <div class="ml-search-bar">
+            <input id="project-search-input" class="ml-search-input" placeholder="在项目中搜索 (⌘⇧K)" spellcheck="false" autocomplete="off" />
+            <button class="ml-mini-btn" id="btn-search-case" title="区分大小写">Aa</button>
+          </div>
+          <div id="project-search-status" class="ml-search-status"></div>
+          <div id="project-search-results" class="ml-search-results"></div>
         </div>
 
         <div class="ml-side-pane hidden" id="pane-marks">
@@ -253,6 +269,9 @@
     </div>
 
     <!-- New Tab Format Popover -->
+    <div class="ml-export-pop ml-project-pop hidden" id="ml-project-pop"></div>
+    <div class="ml-ctx-menu ml-tree-menu hidden" id="ml-tree-menu" role="menu"></div>
+
     <div class="ml-export-pop hidden" id="ml-new-tab-pop">
       <button class="ml-ctx-item" data-new-fmt="markdown"><span>📝 新建 Markdown 文档 (.md)</span></button>
       <button class="ml-ctx-item" data-new-fmt="json"><span>{} 新建 JSON 数据文件 (.json)</span></button>

@@ -46,11 +46,13 @@ export interface PersistedSession {
   tabs: PersistedTabEntry[];
 }
 
+// Module-level counter: tab ids must stay unique across TabManager instances (one per project session)
+let globalTabIdSeq = 1;
+
 export class TabManager {
   private tabs: TabSession[] = [];
   private activeTabId = '';
   private untitledSeq = 1;
-  private idSeq = 1;
 
   constructor(initialWelcomeMd = '') {
     const first = this.buildTab({
@@ -365,6 +367,6 @@ export class TabManager {
   }
 
   private nextId(): string {
-    return `tab_${this.idSeq++}_${Date.now().toString(36)}`;
+    return `tab_${globalTabIdSeq++}_${Date.now().toString(36)}`;
   }
 }
