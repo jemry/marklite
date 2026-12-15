@@ -772,16 +772,17 @@ tableBarEl.addEventListener('click', (e) => {
 
 // Source mode toggle
 function toggleSourceMode() {
-  isSourceMode = !isSourceMode;
-  document.getElementById('btn-source')!.classList.toggle('active', isSourceMode);
-  document.getElementById('sb-mode')!.textContent = isSourceMode ? '源码模式' : '所见即所得';
-  if (isSourceMode) {
+  const nextSourceMode = !isSourceMode;
+  if (nextSourceMode) {
+    // Must read markdown from TipTap BEFORE flipping isSourceMode to true
     sourceEditor.value = getCleanMarkdown();
+    isSourceMode = true;
     frontmatterHost.classList.add('hidden');
     editorMount.classList.add('hidden');
     sourceEditor.classList.remove('hidden');
     sourceEditor.focus();
   } else {
+    isSourceMode = false;
     const fmParsed = extractFrontmatter(sourceEditor.value);
     currentFrontmatter = fmParsed.frontmatter;
     syncFrontmatterUI();
@@ -792,6 +793,8 @@ function toggleSourceMode() {
     editor.commands.focus();
     scheduleDiagramRender();
   }
+  document.getElementById('btn-source')!.classList.toggle('active', isSourceMode);
+  document.getElementById('sb-mode')!.textContent = isSourceMode ? '源码模式' : '所见即所得';
 }
 sourceEditor.addEventListener('input', () => setDirty(true));
 
