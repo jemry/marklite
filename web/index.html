@@ -92,6 +92,7 @@
           <div class="ml-files-hd">
             <span id="files-dir-name" class="ml-files-dir-path" title="当前目录">当前目录</span>
             <div style="display:flex;gap:4px;flex-shrink:0">
+              <button class="ml-mini-btn hidden" id="btn-tree-new" title="在项目根目录新建文件或文件夹">＋</button>
               <button class="ml-mini-btn" id="btn-reveal-dir" title="在 Finder 中打开当前目录">Finder</button>
               <button class="ml-mini-btn" id="btn-open-folder" title="切换文件夹">打开</button>
             </div>
@@ -259,6 +260,7 @@
 
     <!-- New Tab Format Popover -->
     <div class="ml-export-pop ml-project-pop hidden" id="ml-project-pop"></div>
+    <div class="ml-ctx-menu ml-tree-menu hidden" id="ml-tree-menu" role="menu"></div>
 
     <div class="ml-export-pop hidden" id="ml-new-tab-pop">
       <button class="ml-ctx-item" data-new-fmt="markdown"><span>📝 新建 Markdown 文档 (.md)</span></button>

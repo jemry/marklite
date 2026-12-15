@@ -66,9 +66,21 @@ import {
   type TabSession
 } from './tabs/TabManager';
 import {
+  baseName,
+  initialContentForNewFile,
+  parentDir,
+  planCreate,
+  planRename,
+  planTrash,
+  remapPath,
+  remapSessionEntry,
+  type EntryKind
+} from './projects/FileOps';
+import {
   LOOSE_KEY,
   WorkspaceSessionStore,
   ancestorDirsWithin,
+  isPathInside,
   emptyWorkspaceSession,
   filterTreeEntries,
   migrateWorkspaceSession,
@@ -159,6 +171,11 @@ let looseTreeRoot: string | null = null;
 let isSwitchingProject = false;
 const treeChildrenCache = new Map<string, FileEntry[]>();
 let treeRenderSeq = 0;
+/** Inline name editor shown in the tree (P1): create a file/folder inside `dir`, or rename `path`. */
+type TreeEdit =
+  | { kind: 'create'; dir: string; entryKind: EntryKind; draft: string }
+  | { kind: 'rename'; path: string; isDir: boolean; draft: string };
+let pendingTreeEdit: TreeEdit | null = null;
 let isHydratingTab = false;
 let isCodeHighlightMode = false;
 
@@ -1201,6 +1218,53 @@ function buildTreeRow(depth: number, twisty: string, label: string, title: strin
   return div;
 }
 
+function buildTreeEditRow(depth: number, edit: TreeEdit, icon: string): HTMLDivElement {
+  const row = buildTreeRow(depth, '', '', '');
+  row.classList.add('is-editing');
+  const label = row.querySelector('.ml-tree-label')!;
+  const input = document.createElement('input');
+  input.className = 'ml-tree-input';
+  input.value = edit.draft;
+  input.placeholder = edit.kind === 'create' ? (edit.entryKind === 'dir' ? '文件夹名称' : '文件名（默认 .md）') : '';
+  input.spellcheck = false;
+  label.replaceWith(Object.assign(document.createElement('span'), { textContent: `${icon} ` }), input);
+
+  let settled = false;
+  const settle = (commit: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (commit && input.value.trim() && input.value.trim() !== (edit.kind === 'rename' ? baseName(edit.path) : '')) {
+      void commitTreeEdit(edit, input.value);
+    } else {
+      pendingTreeEdit = null;
+      void refreshFileTree(null, { keepCache: true });
+    }
+  };
+  input.addEventListener('click', e => e.stopPropagation());
+  input.addEventListener('contextmenu', e => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      settle(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      settle(false);
+    }
+  });
+  // Keep the typed text in the pending edit so a tree re-render (e.g. after auto-save) rebuilds it intact
+  input.addEventListener('input', () => {
+    edit.draft = input.value;
+  });
+  // A re-render detaches this input: only a real focus loss (input still in the DOM) commits
+  input.addEventListener('blur', () => {
+    window.setTimeout(() => {
+      if (input.isConnected) settle(true);
+    }, 0);
+  });
+  return row;
+}
+
 async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]> {
   const entries = await loadTreeChildren(dir);
   const activePath = tabManager.getActiveTab().filePath;
@@ -1211,13 +1275,23 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
   });
 
   const rows: HTMLElement[] = [];
+  const edit = pendingTreeEdit;
+  if (edit?.kind === 'create' && edit.dir === dir) {
+    rows.push(buildTreeEditRow(depth, edit, edit.entryKind === 'dir' ? '📁' : '📝'));
+  }
   for (const e of entries) {
+    if (edit?.kind === 'rename' && edit.path === e.path) {
+      rows.push(buildTreeEditRow(depth, edit, e.isDir ? '📁' : fileIconFor(e.name)));
+      if (e.isDir && expandedDirs.has(e.path)) rows.push(...(await childRows.get(e.path)!));
+      continue;
+    }
     if (e.isDir) {
       const open = expandedDirs.has(e.path);
       const row = buildTreeRow(depth, open ? '▾' : '▸', `📁 ${e.name}`, e.path);
       row.classList.add('is-dir');
       row.dataset.dirPath = e.path;
       row.addEventListener('click', () => toggleTreeDir(e.path));
+      row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: true, isRoot: false }));
       rows.push(row);
       if (open) rows.push(...(await childRows.get(e.path)!));
     } else {
@@ -1225,6 +1299,7 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
       row.dataset.filePath = e.path;
       row.classList.toggle('active', e.path === activePath);
       row.addEventListener('click', () => void openFileAtPath(e.path));
+      row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: false, isRoot: false }));
       rows.push(row);
     }
   }
@@ -1282,6 +1357,7 @@ async function refreshFileTree(focusDir?: string | null, opts?: { keepCache?: bo
 
   dirLabel.textContent = proj ? proj.name : formatShortDirPath(root);
   dirLabel.title = root;
+  treeNewBtn.classList.toggle('hidden', !proj);
   rows.push(...treeRows);
   if (!treeRows.length) {
     rows.push(Object.assign(document.createElement('div'), {
@@ -1290,7 +1366,228 @@ async function refreshFileTree(focusDir?: string | null, opts?: { keepCache?: bo
     }));
   }
   listEl.replaceChildren(...rows);
+  const editInput = listEl.querySelector<HTMLInputElement>('.ml-tree-input');
+  if (editInput) {
+    editInput.focus();
+    // Select the stem only when renaming a file, like Finder
+    const dot = pendingTreeEdit?.kind === 'rename' && !pendingTreeEdit.isDir ? editInput.value.lastIndexOf('.') : -1;
+    editInput.setSelectionRange(0, dot > 0 ? dot : editInput.value.length);
+  }
 }
+
+// ── Project Tree File Operations (P1) ──
+const treeMenuEl = document.getElementById('ml-tree-menu')!;
+const treeNewBtn = document.getElementById('btn-tree-new')!;
+type TreeMenuTarget = { path: string; isDir: boolean; isRoot: boolean };
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function closeTreeMenu() {
+  treeMenuEl.classList.add('hidden');
+  syncPopOpenClass();
+}
+
+function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
+  const proj = activeProject();
+  const items: HTMLElement[] = [];
+  const add = (label: string, run: () => void, danger = false) => {
+    const btn = document.createElement('button');
+    btn.className = `ml-ctx-item${danger ? ' danger' : ''}`;
+    btn.textContent = label;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeTreeMenu();
+      run();
+    });
+    items.push(btn);
+  };
+  const divider = () => items.push(Object.assign(document.createElement('div'), { className: 'ml-ctx-div' }));
+
+  if (proj) {
+    if (target.isDir) {
+      add('📝 新建文件', () => beginTreeCreate(target.path, 'file'));
+      add('📁 新建文件夹', () => beginTreeCreate(target.path, 'dir'));
+    }
+    if (!target.isRoot) {
+      add('✎ 重命名', () => beginTreeRename(target.path, target.isDir));
+      add('🗑 移到废纸篓', () => void trashTreeEntry(target.path, target.isDir), true);
+    }
+    if (items.length) divider();
+  }
+  add('在 Finder 中显示', () => void invokeNative('revealInFinder', { path: target.path }).catch(() => {}));
+  add('复制路径', () => void copyTextWithFeedback(target.path, '已复制路径'));
+
+  treeMenuEl.replaceChildren(...items);
+  treeMenuEl.classList.remove('hidden');
+  const w = treeMenuEl.offsetWidth || 200;
+  const h = treeMenuEl.offsetHeight || 200;
+  treeMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  treeMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  syncPopOpenClass();
+}
+
+function openTreeMenu(e: MouseEvent, target: TreeMenuTarget) {
+  e.preventDefault();
+  e.stopPropagation();
+  showTreeMenuAt(e.clientX, e.clientY, target);
+}
+
+function treeRootTarget(): TreeMenuTarget | null {
+  const root = activeProject()?.rootPath ?? looseTreeRoot;
+  return root ? { path: root, isDir: true, isRoot: true } : null;
+}
+
+function beginTreeCreate(dir: string, entryKind: EntryKind) {
+  const proj = activeProject();
+  if (!proj) return;
+  if (dir !== proj.rootPath) expandedDirs.add(dir);
+  pendingTreeEdit = { kind: 'create', dir, entryKind, draft: '' };
+  void refreshFileTree(null, { keepCache: true });
+}
+
+function beginTreeRename(path: string, isDir: boolean) {
+  pendingTreeEdit = { kind: 'rename', path, isDir, draft: baseName(path) };
+  void refreshFileTree(null, { keepCache: true });
+}
+
+async function commitTreeEdit(edit: TreeEdit, value: string) {
+  const ok = edit.kind === 'create'
+    ? await createTreeEntry(edit.dir, value, edit.entryKind)
+    : await renameTreeEntry(edit.path, edit.isDir, value);
+  if (ok) {
+    pendingTreeEdit = null;
+  } else {
+    // Keep the editor open with what the user typed so the name can be fixed
+    pendingTreeEdit = { ...edit, draft: value };
+    await refreshFileTree(null, { keepCache: true });
+  }
+}
+
+async function flushDirtyTabsUnder(path: string) {
+  captureActiveTabSnapshot();
+  for (const t of tabManager.getTabs()) {
+    if (!t.filePath || !isPathInside(path, t.filePath)) continue;
+    clearAutoSaveTimer(t.id);
+    if (t.isDirty && (t.format !== 'json' || validateJsonContent(t.content).valid)) {
+      await saveTabToDisk(t, true).catch(() => false);
+    }
+  }
+}
+
+async function createTreeEntry(dir: string, rawName: string, entryKind: EntryKind): Promise<boolean> {
+  const proj = activeProject();
+  if (!proj) return false;
+  const plan = planCreate(proj.rootPath, dir, rawName, entryKind);
+  if (!plan.ok) {
+    showToast(plan.error);
+    return false;
+  }
+  try {
+    await invokeNative('createEntry', {
+      root: proj.rootPath,
+      path: plan.path,
+      kind: entryKind,
+      content: entryKind === 'file' ? initialContentForNewFile(plan.name) : ''
+    });
+  } catch (e) {
+    showToast(errorText(e));
+    return false;
+  }
+  pendingTreeEdit = null;
+  if (entryKind === 'dir') expandedDirs.add(plan.path);
+  await refreshFileTree().catch(() => {});
+  if (entryKind === 'file') await openFileAtPath(plan.path);
+  scheduleSessionPersist();
+  showToast(`已新建 ${plan.name}`);
+  return true;
+}
+
+async function renameTreeEntry(path: string, isDir: boolean, rawName: string): Promise<boolean> {
+  const proj = activeProject();
+  if (!proj) return false;
+  const plan = planRename(proj.rootPath, path, rawName, isDir);
+  if (!plan.ok) {
+    showToast(plan.error);
+    return false;
+  }
+  await flushDirtyTabsUnder(path);
+  try {
+    await invokeNative('renamePath', { root: proj.rootPath, from: path, to: plan.path });
+  } catch (e) {
+    showToast(errorText(e));
+    return false;
+  }
+
+  const active = tabManager.getActiveTab();
+  let activeAffected = false;
+  for (const t of tabManager.getTabs()) {
+    if (t.filePath && isPathInside(path, t.filePath)) {
+      const np = remapPath(t.filePath, path, plan.path);
+      tabManager.updateTab(t.id, { filePath: np, dirPath: parentDir(np), title: baseName(np) });
+      if (t.id === active.id) activeAffected = true;
+    } else if (t.dirPath && isPathInside(path, t.dirPath)) {
+      t.dirPath = remapPath(t.dirPath, path, plan.path);
+    }
+  }
+  // Inactive projects' sessions may reference the renamed path too
+  for (const [key, entry] of Object.entries(workspace.toJSON().sessions)) {
+    if (key !== workspace.activeKey) workspace.setSession(key, remapSessionEntry(entry, path, plan.path));
+  }
+  expandedDirs = new Set([...expandedDirs].map(d => remapPath(d, path, plan.path)));
+  if (currentDirPath) currentDirPath = remapPath(currentDirPath, path, plan.path);
+  historyCache.clear(); // history files were migrated natively under the new path keys
+
+  pendingTreeEdit = null;
+  if (activeAffected) mountActiveTabIntoEditors();
+  else renderTabBar();
+  await refreshFileTree().catch(() => {});
+  scheduleSessionPersist();
+  showToast(`已重命名为 ${plan.name}`);
+  return true;
+}
+
+async function trashTreeEntry(path: string, isDir: boolean) {
+  const proj = activeProject();
+  if (!proj) return;
+  const plan = planTrash(proj.rootPath, path);
+  if (!plan.ok) return showToast(plan.error);
+
+  captureActiveTabSnapshot();
+  const affected = tabManager.getTabs().filter(t => t.filePath && isPathInside(path, t.filePath));
+  const lines = [`将${isDir ? '文件夹' : ''}「${baseName(path)}」${isDir ? '及其中所有文件' : ''}移到废纸篓？`, '可以在废纸篓中恢复。'];
+  if (affected.length) lines.push(`将关闭 ${affected.length} 个已打开的标签（未保存的改动会先存盘，随文件一起进入废纸篓）。`);
+  if (!window.confirm(lines.join('\n'))) return;
+
+  await flushDirtyTabsUnder(path);
+  try {
+    await invokeNative('trashPath', { root: proj.rootPath, path: plan.path });
+  } catch (e) {
+    return showToast(errorText(e));
+  }
+  for (const t of affected) {
+    clearAutoSaveTimer(t.id);
+    tabManager.closeTab(t.id);
+  }
+  expandedDirs = new Set([...expandedDirs].filter(d => !isPathInside(path, d)));
+  mountActiveTabIntoEditors();
+  await refreshFileTree().catch(() => {});
+  scheduleSessionPersist();
+  showToast(`已将 ${baseName(path)} 移到废纸篓`);
+}
+
+document.getElementById('files-list')!.addEventListener('contextmenu', (e) => {
+  const target = treeRootTarget();
+  if (target) openTreeMenu(e, target);
+});
+treeNewBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const target = treeRootTarget();
+  if (!target) return;
+  const rect = treeNewBtn.getBoundingClientRect();
+  showTreeMenuAt(rect.left, rect.bottom + 4, target);
+});
 
 // ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
 function getActiveSelectionInfo(): {
@@ -2043,6 +2340,7 @@ document.addEventListener('click', (e) => {
   if (!t.closest('#ml-export-pop') && !t.closest('#btn-export')) exportPopEl.classList.add('hidden');
   if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
   if (!t.closest('#ml-project-pop') && !t.closest('#btn-project-switch')) projectPopEl.classList.add('hidden');
+  if (!t.closest('#ml-tree-menu') && !t.closest('#btn-tree-new')) treeMenuEl.classList.add('hidden');
   if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
     composerEl.classList.add('hidden');
     composerState = null;
@@ -2055,6 +2353,7 @@ function syncPopOpenClass() {
   const anyOpen =
     !newTabPopEl.classList.contains('hidden') ||
     !projectPopEl.classList.contains('hidden') ||
+    !treeMenuEl.classList.contains('hidden') ||
     !exportPopEl.classList.contains('hidden') ||
     !ctxMenuEl.classList.contains('hidden') ||
     !settingsModalEl.classList.contains('hidden') ||
@@ -3304,6 +3603,11 @@ window.addEventListener('keydown', (e) => {
       closeProjectPop();
       return;
     }
+    if (!treeMenuEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeTreeMenu();
+      return;
+    }
   }
 
   // Ctrl+Tab / Ctrl+Shift+Tab switches tabs like Notepad++ & Chrome
@@ -3627,6 +3931,7 @@ async function switchProject(key: string) {
       projects = touchProject(projects, key, Date.now());
       void saveProjectRegistry();
     }
+    pendingTreeEdit = null;
     await hydrateActiveWorkspace();
     mountActiveTabIntoEditors();
     renderProjectBar();

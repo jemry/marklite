@@ -229,6 +229,35 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
     entries.sort((a, b) => a.name.localeCompare(b.name));
     return entries as T;
   }
+  // Project tree file operations: directories are implicit in the VFS (an empty one keeps a `.keep` marker)
+  if (action === 'createEntry' || action === 'renamePath' || action === 'trashPath') {
+    const vfs = readBrowserVfs();
+    const existsAt = (p: string) => p in vfs || Object.keys(vfs).some(k => k.startsWith(`${p}/`));
+    if (action === 'createEntry') {
+      const p = String(payload.path || '');
+      if (!p || existsAt(p)) throw new Error('同名文件或文件夹已存在');
+      if (payload.kind === 'dir') vfs[`${p}/.keep`] = '';
+      else vfs[p] = String(payload.content ?? '');
+    } else if (action === 'renamePath') {
+      const from = String(payload.from || '');
+      const to = String(payload.to || '');
+      if (!existsAt(from)) throw new Error('原文件不存在，可能已被移动或删除');
+      if (existsAt(to)) throw new Error('同名文件或文件夹已存在');
+      for (const k of Object.keys(vfs)) {
+        if (k === from || k.startsWith(`${from}/`)) {
+          vfs[to + k.slice(from.length)] = vfs[k];
+          delete vfs[k];
+        }
+      }
+    } else {
+      const p = String(payload.path || '');
+      for (const k of Object.keys(vfs)) {
+        if (k === p || k.startsWith(`${p}/`)) delete vfs[k];
+      }
+    }
+    writeBrowserVfs(vfs);
+    return { ok: true } as T;
+  }
   if (action === 'loadSidecarAnnotations') {
     const key = `marklite_sidecar_${String(payload.path || '')}`;
     const raw = localStorage.getItem(key);

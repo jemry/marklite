@@ -601,4 +601,104 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('9. Project tree file ops: create folder & file, name validation, rename dir remaps open tabs, trash closes tabs', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const vfsKeys = () => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('marklite_vfs') || '{}')));
+    const menuItem = (text: string) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: new RegExp(`${text}$`) });
+    const toast = page.locator('#ml-toast');
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Loose mode: no file-op entry point
+    await page.click('[data-side-tab="files"]');
+    await expect(page.locator('#btn-tree-new')).toBeHidden();
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('#btn-tree-new')).toBeVisible();
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click();
+    await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('guide.md');
+
+    // New folder at project root via header "＋"
+    await page.click('#btn-tree-new');
+    await menuItem('新建文件夹').click();
+    await page.locator('.ml-tree-input').fill('specs');
+    await page.keyboard.press('Enter');
+    const specsRow = page.locator('[data-dir-path="/projects/alpha/specs"]');
+    await expect(specsRow).toBeVisible();
+    expect(await vfsKeys()).toContain('/projects/alpha/specs/.keep');
+
+    // New file inside folder via right-click: default .md extension, auto-opened with a heading
+    await specsRow.click({ button: 'right' });
+    await expect(menuItem('重命名')).toBeVisible();
+    await menuItem('新建文件').click();
+    await page.locator('.ml-tree-input').fill('需求说明');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('需求说明.md');
+    await expect(page.locator('[data-file-path="/projects/alpha/specs/需求说明.md"]')).toBeVisible();
+    await expect(page.locator('.ProseMirror h1')).toHaveText('需求说明');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+
+    // Invalid & duplicate names: toast, editor stays open with the typed text
+    await specsRow.click({ button: 'right' });
+    await menuItem('新建文件').click();
+    await page.locator('.ml-tree-input').fill('.hidden');
+    await page.keyboard.press('Enter');
+    await expect(toast).toContainText('不能以 . 开头');
+    await expect(page.locator('.ml-tree-input')).toHaveValue('.hidden');
+    await page.locator('.ml-tree-input').fill('需求说明.md');
+    await page.keyboard.press('Enter');
+    await expect(toast).toContainText('已存在');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ml-tree-input')).toHaveCount(0);
+
+    // Rename folder: open tab inside it follows the new path
+    await page.locator('[data-dir-path="/projects/alpha/docs"]').click({ button: 'right' });
+    await menuItem('重命名').click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('docs');
+    await page.locator('.ml-tree-input').fill('guide-docs');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-dir-path="/projects/alpha/guide-docs"]')).toBeVisible();
+    await expect(page.locator('[data-file-path="/projects/alpha/guide-docs/guide.md"]')).toBeVisible();
+    await page.locator('.ml-tab-item', { hasText: 'guide.md' }).click();
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('alpha / guide-docs /');
+    const keys = await vfsKeys();
+    expect(keys).toContain('/projects/alpha/guide-docs/guide.md');
+    expect(keys).not.toContain('/projects/alpha/docs/guide.md');
+
+    // Rename file in place
+    await page.locator('[data-file-path="/projects/alpha/guide-docs/guide.md"]').click({ button: 'right' });
+    await menuItem('重命名').click();
+    await page.locator('.ml-tree-input').fill('handbook.md');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('handbook.md');
+    await expect(page.locator('.ml-tab-item', { hasText: 'handbook.md' })).toHaveCount(1);
+
+    // Trash cancelled -> nothing happens
+    page.once('dialog', d => void d.dismiss());
+    await page.locator('[data-file-path="/projects/alpha/README.md"]').click({ button: 'right' });
+    await menuItem('移到废纸篓').click();
+    await expect(page.locator('[data-file-path="/projects/alpha/README.md"]')).toBeVisible();
+
+    // Trash confirmed on folder -> its open tab closes, keys removed
+    let dialogText = '';
+    page.once('dialog', d => { dialogText = d.message(); void d.accept(); });
+    await specsRow.click({ button: 'right' });
+    await menuItem('移到废纸篓').click();
+    await expect(specsRow).toHaveCount(0);
+    expect(dialogText).toContain('将关闭 1 个已打开的标签');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    expect((await vfsKeys()).some(k => k.startsWith('/projects/alpha/specs'))).toBe(false);
+
+    // Persisted session reflects renamed path after reload
+    await page.waitForTimeout(600);
+    await page.reload();
+    await expect(page.locator('#doc-title')).toHaveText('handbook.md');
+
+    expect(errors).toEqual([]);
+  });
 });

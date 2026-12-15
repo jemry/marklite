@@ -322,6 +322,13 @@ html, body {
 .ml-tree-row { display: flex; align-items: center; gap: 2px; }
 .ml-tree-twisty { width: 14px; flex-shrink: 0; color: var(--ink-2); font-size: 13px; line-height: 1; text-align: center; }
 .ml-tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ml-tree-input {
+  flex: 1; min-width: 0; font: 500 12.5px var(--font-ui); padding: 1px 4px;
+  border: 1px solid var(--mac-accent); border-radius: 4px; background: var(--surface); color: var(--ink-1); outline: none;
+}
+.ml-tree-menu { min-width: 190px; }
+.ml-ctx-item.danger { color: var(--mac-danger); }
+.ml-ctx-item.danger:hover { background: var(--mac-danger); color: #fff; }
 
 /* Marks / Annotations List in Sidebar */
 .ml-marks-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
