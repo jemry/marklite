@@ -384,3 +384,20 @@ html, body {
 /* Focus Mode */
 .ml-app.focus-mode .ProseMirror > * { opacity: 0.28; transition: opacity .18s; }
 .ml-app.focus-mode .ProseMirror > *.is-focused-block { opacity: 1; }
+
+/* Clean multi-page PDF / Print layout (hides all app chrome) */
+@media print {
+  html, body, .ml-app, .ml-workspace, .ml-canvas-wrap, .ml-editor-scroller {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #1d1d1f !important;
+  }
+  .ml-titlebar, .ml-sidebar, .ml-copilot, .ml-statusbar,
+  .ml-find-bar, .ml-diff-card, .ml-table-bar, .ml-ctx-menu,
+  .ml-ann-pop, .ml-export-pop, .ml-toast, .ml-code-toolbar, .ml-fm-actions {
+    display: none !important;
+  }
+  .ml-editor-scroller { padding: 12px 24px !important; }
+  .ml-editor-container { max-width: 100% !important; }
+}

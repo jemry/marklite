@@ -49,6 +49,34 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "openExternal":
+            if let raw = payload["url"] as? String, let url = URL(string: raw) {
+                NSWorkspace.shared.open(url)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
+        case "saveImage":
+            guard let dir = payload["dir"] as? String,
+                  let base64 = payload["base64"] as? String,
+                  let data = Data(base64Encoded: base64) else {
+                resolve(id: id, ok: false, data: "Invalid image payload")
+                return
+            }
+            let ext = (payload["ext"] as? String) ?? "png"
+            let assetsDir = URL(fileURLWithPath: dir).appendingPathComponent("assets", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+                let filename = "img-\(Int(Date().timeIntervalSince1970 * 1000)).\(ext)"
+                let fileUrl = assetsDir.appendingPathComponent(filename)
+                try data.write(to: fileUrl, options: .atomic)
+                resolve(id: id, ok: true, data: [
+                    "relPath": "./assets/\(filename)",
+                    "absPath": fileUrl.path
+                ])
+            } catch {
+                resolve(id: id, ok: false, data: error.localizedDescription)
+            }
+
         case "readFile":
             guard let path = payload["path"] as? String else {
                 resolve(id: id, ok: false, data: "Missing path")

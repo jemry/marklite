@@ -21,6 +21,7 @@ import mermaid from 'mermaid';
 import {
   DEFAULT_CONFIG,
   invokeNative,
+  isNative,
   onNativeEvent,
   type AiPreset,
   type AppConfig,
@@ -100,6 +101,7 @@ let activeStreamId: string | null = null;
 let lastAiOutput = '';
 let lastSelectionRange: { from: number; to: number } | null = null;
 let settingsTab: 'providers' | 'presets' | 'general' = 'providers';
+let autoSaveTimer: number | null = null;
 
 // ── DOM References ──
 const appEl = document.getElementById('app')!;
@@ -187,6 +189,22 @@ function syncFrontmatterUI() {
 function setDirty(dirty: boolean) {
   isDirty = dirty;
   dirtyDotEl.classList.toggle('dirty', dirty);
+  if (dirty && currentFilePath) {
+    if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
+    autoSaveTimer = window.setTimeout(() => {
+      if (isDirty && currentFilePath) saveCurrentFile(true).catch(() => {});
+    }, 1500);
+  }
+}
+
+function resolveLocalImagesInDOM() {
+  if (!currentDirPath || !isNative()) return;
+  editorMount.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
+    const raw = img.getAttribute('src') || '';
+    if (!raw || /^(https?:|data:|marklite:|blob:)/i.test(raw)) return;
+    const abs = raw.startsWith('/') ? raw : `${currentDirPath}/${raw.replace(/^\.\//, '')}`;
+    img.src = `marklite://local-file?path=${encodeURIComponent(abs)}`;
+  });
 }
 
 function updateStatsAndOutline() {
@@ -279,6 +297,7 @@ async function openFileAtPath(path: string) {
       syncFrontmatterUI();
       editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
       restoreAnnotationsInEditor(editor, annotations);
+      resolveLocalImagesInDOM();
     }
     setDirty(false);
     updateStatsAndOutline();
@@ -290,9 +309,10 @@ async function openFileAtPath(path: string) {
   }
 }
 
-async function saveCurrentFile() {
+async function saveCurrentFile(silent = false) {
   let targetPath = currentFilePath;
   if (!targetPath) {
+    if (silent) return;
     const picked = await invokeNative<{ path?: string; name?: string; dir?: string }>('saveFileDialog', {
       defaultName: docTitleEl.textContent || '未命名.md'
     });
@@ -301,6 +321,7 @@ async function saveCurrentFile() {
     currentFilePath = targetPath;
     if (picked.name) docTitleEl.textContent = picked.name;
     if (picked.dir) currentDirPath = picked.dir;
+    updatePathBreadcrumb();
   }
 
   const cleanMd = getCleanMarkdown();
@@ -314,8 +335,8 @@ async function saveCurrentFile() {
     await invokeNative('saveSidecarAnnotations', { path: targetPath, items: annotations }).catch(() => {});
   }
   setDirty(false);
-  showToast('已保存');
-  if (currentDirPath) refreshFileTree(currentDirPath);
+  if (!silent) showToast('已保存');
+  if (currentDirPath && !silent) refreshFileTree(currentDirPath);
 }
 
 async function refreshFileTree(dir: string) {
@@ -929,17 +950,61 @@ document.querySelectorAll<HTMLButtonElement>('[data-cop-q]').forEach(btn => {
   btn.addEventListener('click', () => sendCopilotMessage(btn.dataset.copQ!));
 });
 
+// ⌘+Click opens external links in default browser; Paste screenshot auto-saves to ./assets/
+editorMount.addEventListener('click', (e) => {
+  if (!e.metaKey && !e.ctrlKey) return;
+  const link = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null;
+  if (link?.href && /^https?:/i.test(link.href)) {
+    e.preventDefault();
+    invokeNative('openExternal', { url: link.href }).catch(() => window.open(link.href, '_blank'));
+  }
+});
+
+editorMount.addEventListener('paste', (e) => {
+  const items = e.clipboardData?.items;
+  if (!items || !currentDirPath || !isNative()) return;
+  for (const item of Array.from(items)) {
+    if (item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (!file) continue;
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || '');
+        const base64 = dataUrl.split(',')[1];
+        const ext = item.type.includes('jpeg') ? 'jpg' : 'png';
+        if (!base64 || !currentDirPath) return;
+        const saved = await invokeNative<{ relPath?: string; absPath?: string }>('saveImage', {
+          dir: currentDirPath,
+          base64,
+          ext
+        });
+        if (saved?.relPath) {
+          editor.chain().focus().setImage({ src: saved.relPath }).run();
+          window.setTimeout(resolveLocalImagesInDOM, 60);
+          showToast(`图片已保存到 ${saved.relPath}`);
+        }
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+  }
+});
+
 // ── Global macOS Keyboard Shortcuts ──
 window.addEventListener('keydown', (e) => {
   const meta = e.metaKey || e.ctrlKey;
   if (!meta) return;
   const k = e.key.toLowerCase();
-  if (k === 's') { e.preventDefault(); saveCurrentFile(); }
-  else if (k === 'o') { e.preventDefault(); document.getElementById('btn-open')!.click(); }
-  else if (k === 'n') { e.preventDefault(); document.getElementById('btn-new')!.click(); }
-  else if (k === '/') { e.preventDefault(); toggleSourceMode(); }
-  else if (k === ',') { e.preventDefault(); openSettings(); }
-  else if (k === 'f' && !e.shiftKey) { e.preventDefault(); findBarEl.classList.remove('hidden'); findInput.focus(); }
+  // In native macOS app, ⌘S/⌘O/⌘N/⌘//⌘, are handled by NSMenu to avoid double-triggering
+  if (!isNative()) {
+    if (k === 's') { e.preventDefault(); saveCurrentFile(); return; }
+    if (k === 'o') { e.preventDefault(); document.getElementById('btn-open')!.click(); return; }
+    if (k === 'n') { e.preventDefault(); document.getElementById('btn-new')!.click(); return; }
+    if (k === '/') { e.preventDefault(); toggleSourceMode(); return; }
+    if (k === ',') { e.preventDefault(); openSettings(); return; }
+  }
+  if (k === 'f' && !e.shiftKey) { e.preventDefault(); findBarEl.classList.remove('hidden'); findInput.focus(); }
   else if (k === 'f' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-focus')!.click(); }
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }

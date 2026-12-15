@@ -15,9 +15,18 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 400))
             return
         }
-        var relPath = url.path
-        if relPath.isEmpty || relPath == "/" { relPath = "/index.html" }
-        let fileUrl = webRoot.appendingPathComponent(String(relPath.dropFirst()))
+
+        // Serve local images/assets cleanly: marklite://local-file?path=<encoded-abs-path>
+        let fileUrl: URL
+        if url.host == "local-file",
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let rawPath = comps.queryItems?.first(where: { $0.name == "path" })?.value {
+            fileUrl = URL(fileURLWithPath: rawPath)
+        } else {
+            var relPath = url.path
+            if relPath.isEmpty || relPath == "/" { relPath = "/index.html" }
+            fileUrl = webRoot.appendingPathComponent(String(relPath.dropFirst()))
+        }
 
         guard let data = try? Data(contentsOf: fileUrl) else {
             urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 404))
@@ -40,6 +49,8 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
         case "svg": return "image/svg+xml"
         case "png": return "image/png"
         case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
         case "woff2": return "font/woff2"
         case "woff": return "font/woff"
         case "ttf": return "font/ttf"
@@ -88,7 +99,7 @@ final class MarkLiteWebView: WKWebView {
 }
 
 @MainActor
-final class MainWindowController: NSWindowController, WKNavigationDelegate {
+final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUIDelegate {
     let webView: MarkLiteWebView
     let bridge = WebBridge()
     private var pendingFilePath: String?
@@ -132,6 +143,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate {
         super.init(window: win)
 
         wv.navigationDelegate = self
+        wv.uiDelegate = self
         wv.onDropFile = { [weak self] path in
             self?.openFile(path: path)
         }
@@ -172,6 +184,36 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
+    }
+
+    // Native macOS dialogs for JS prompt() / confirm() / alert() so comment & tag inputs work natively
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = prompt
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        input.stringValue = defaultText ?? ""
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+        let resp = alert.runModal()
+        completionHandler(resp == .alertFirstButtonReturn ? input.stringValue : nil)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+        completionHandler()
     }
 
     @available(*, unavailable)
