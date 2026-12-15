@@ -73,6 +73,11 @@
     <div class="ml-workspace">
       <!-- Left Frosted Sidebar: Outline / Files / Annotations -->
       <aside class="ml-sidebar" id="ml-sidebar">
+        <button class="ml-project-switch" id="btn-project-switch" title="切换项目 (⌘⇧O)">
+          <span class="ml-project-icon">🗂</span>
+          <span class="ml-project-name" id="project-name">未归属文件</span>
+          <span class="ml-project-caret">▾</span>
+        </button>
         <div class="ml-seg" role="tablist">
           <button class="ml-seg-btn active" data-side-tab="outline">大纲</button>
           <button class="ml-seg-btn" data-side-tab="files">文件</button>
@@ -253,6 +258,8 @@
     </div>
 
     <!-- New Tab Format Popover -->
+    <div class="ml-export-pop ml-project-pop hidden" id="ml-project-pop"></div>
+
     <div class="ml-export-pop hidden" id="ml-new-tab-pop">
       <button class="ml-ctx-item" data-new-fmt="markdown"><span>📝 新建 Markdown 文档 (.md)</span></button>
       <button class="ml-ctx-item" data-new-fmt="json"><span>{} 新建 JSON 数据文件 (.json)</span></button>

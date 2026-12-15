@@ -62,9 +62,27 @@ import {
 } from './editor/FileFormat';
 import {
   TabManager,
-  type PersistedSession,
+  type PersistedTabEntry,
   type TabSession
 } from './tabs/TabManager';
+import {
+  LOOSE_KEY,
+  WorkspaceSessionStore,
+  ancestorDirsWithin,
+  emptyWorkspaceSession,
+  filterTreeEntries,
+  migrateWorkspaceSession,
+  relativeToRoot,
+  removeProject,
+  renameProject,
+  sanitizeProjects,
+  sortProjects,
+  toRegistryFile,
+  togglePinProject,
+  touchProject,
+  upsertProject,
+  type ProjectEntry
+} from './projects/ProjectWorkspace';
 import {
   escapeHtml,
   isSafeExternalUrl
@@ -129,8 +147,18 @@ export function greet(name: string): string {
 
 // ── State & Multi-Tab Manager ──
 let config: AppConfig = { ...DEFAULT_CONFIG };
-const tabManager = new TabManager(WELCOME_MD);
+// Reassigned on project switch: each project owns an independent tab set rebuilt from its persisted session
+let tabManager = new TabManager(WELCOME_MD);
 let currentDirPath: string | null = null;
+
+// ── Project Workspace State ──
+let projects: ProjectEntry[] = [];
+const workspace = new WorkspaceSessionStore(emptyWorkspaceSession());
+let expandedDirs = new Set<string>();
+let looseTreeRoot: string | null = null;
+let isSwitchingProject = false;
+const treeChildrenCache = new Map<string, FileEntry[]>();
+let treeRenderSeq = 0;
 let isHydratingTab = false;
 let isCodeHighlightMode = false;
 
@@ -732,12 +760,25 @@ window.setInterval(() => {
 function scheduleSessionPersist() {
   if (sessionSaveTimer) window.clearTimeout(sessionSaveTimer);
   sessionSaveTimer = window.setTimeout(() => {
+    sessionSaveTimer = null;
+    if (isSwitchingProject) return; // switchProject persists explicitly once the new tab set is live
     if (!isHydratingTab) {
       captureActiveTabSnapshot();
     }
-    const session = tabManager.toPersistedSession(currentDirPath);
-    invokeNative('saveSession', { session }).catch(() => {});
+    persistWorkspaceSession().catch(() => {});
   }, 400);
+}
+
+function captureActiveSessionIntoWorkspace() {
+  workspace.setSession(workspace.activeKey, {
+    ...tabManager.toPersistedSession(currentDirPath),
+    expandedDirs: [...expandedDirs]
+  });
+}
+
+async function persistWorkspaceSession() {
+  captureActiveSessionIntoWorkspace();
+  await invokeNative('saveSession', { session: workspace.toJSON() });
 }
 
 function resolveLocalImagesInDOM(_dirPath: string | null) {
@@ -949,7 +990,10 @@ function updateFocusBlock() {
 
 function updatePathBreadcrumb(tab: TabSession) {
   if (tab.filePath && tab.dirPath) {
-    docDirCrumbEl.textContent = `${formatShortDirPath(tab.dirPath)} /`;
+    const proj = activeProject();
+    const rel = proj ? relativeToRoot(proj.rootPath, tab.dirPath) : null;
+    docDirCrumbEl.textContent =
+      proj && rel !== null ? `${proj.name}${rel ? ` / ${rel}` : ''} /` : `${formatShortDirPath(tab.dirPath)} /`;
     docDirCrumbEl.title = `点击在 Finder 中定位：${tab.filePath}`;
     docDirCrumbEl.classList.remove('hidden');
     copyPathBtnEl.classList.remove('hidden');
@@ -1124,55 +1168,128 @@ function highlightActiveFileInTree() {
   });
 }
 
-async function refreshFileTree(dir: string) {
-  currentDirPath = dir;
-  const entries = await invokeNative<FileEntry[]>('listDir', { path: dir });
-  const listEl = document.getElementById('files-list')!;
-  const dirLabel = document.getElementById('files-dir-name')!;
-  dirLabel.textContent = formatShortDirPath(dir);
-  dirLabel.title = dir;
-  listEl.innerHTML = '';
+function activeProject(): ProjectEntry | null {
+  return projects.find(p => p.id === workspace.activeKey) ?? null;
+}
 
-  const parentDir = dir.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
-  if (parentDir !== dir) {
-    const up = document.createElement('div');
-    up.className = 'ml-file-item';
-    up.textContent = '↩ .. (上一级目录)';
-    up.addEventListener('click', () => void refreshFileTree(parentDir));
-    listEl.appendChild(up);
-  }
+async function loadTreeChildren(dir: string): Promise<FileEntry[]> {
+  const cached = treeChildrenCache.get(dir);
+  if (cached) return cached;
+  const entries = await invokeNative<FileEntry[]>('listDir', { path: dir }).catch(() => [] as FileEntry[]);
+  const filtered = filterTreeEntries(Array.isArray(entries) ? entries : [], isEditableFileEntry);
+  treeChildrenCache.set(dir, filtered);
+  return filtered;
+}
 
-  const dirs = entries.filter(e => e.isDir);
-  const editableFiles = entries.filter(e => !e.isDir && isEditableFileEntry(e.name));
+function fileIconFor(name: string): string {
+  const fmt = detectDocFormat(name);
+  return fmt === 'json' ? '{}' : fmt === 'code' ? '</>' : fmt === 'html' ? '🌐' : fmt === 'text' ? '📄' : '📝';
+}
 
-  dirs.forEach(d => {
-    const div = document.createElement('div');
-    div.className = 'ml-file-item';
-    div.textContent = `📁 ${d.name}`;
-    div.addEventListener('click', () => void refreshFileTree(d.path));
-    listEl.appendChild(div);
+function buildTreeRow(depth: number, twisty: string, label: string, title: string): HTMLDivElement {
+  const div = document.createElement('div');
+  div.className = 'ml-file-item ml-tree-row';
+  div.style.paddingLeft = `${6 + depth * 12}px`;
+  div.title = title;
+  const tw = document.createElement('span');
+  tw.className = 'ml-tree-twisty';
+  tw.textContent = twisty;
+  const text = document.createElement('span');
+  text.className = 'ml-tree-label';
+  text.textContent = label;
+  div.append(tw, text);
+  return div;
+}
+
+async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]> {
+  const entries = await loadTreeChildren(dir);
+  const activePath = tabManager.getActiveTab().filePath;
+  // Load expanded sibling directories in parallel, then assemble in display order
+  const childRows = new Map<string, Promise<HTMLElement[]>>();
+  entries.forEach(e => {
+    if (e.isDir && expandedDirs.has(e.path)) childRows.set(e.path, buildTreeRows(e.path, depth + 1));
   });
 
-  if (!dirs.length && !editableFiles.length) {
-    const empty = document.createElement('div');
-    empty.className = 'ml-empty-hint';
-    empty.textContent = '该目录下暂无 MD / JSON / TXT 文件';
-    listEl.appendChild(empty);
+  const rows: HTMLElement[] = [];
+  for (const e of entries) {
+    if (e.isDir) {
+      const open = expandedDirs.has(e.path);
+      const row = buildTreeRow(depth, open ? '▾' : '▸', `📁 ${e.name}`, e.path);
+      row.classList.add('is-dir');
+      row.dataset.dirPath = e.path;
+      row.addEventListener('click', () => toggleTreeDir(e.path));
+      rows.push(row);
+      if (open) rows.push(...(await childRows.get(e.path)!));
+    } else {
+      const row = buildTreeRow(depth, '', `${fileIconFor(e.name)} ${e.name}`, e.path);
+      row.dataset.filePath = e.path;
+      row.classList.toggle('active', e.path === activePath);
+      row.addEventListener('click', () => void openFileAtPath(e.path));
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
+function toggleTreeDir(dir: string) {
+  if (expandedDirs.has(dir)) expandedDirs.delete(dir);
+  else expandedDirs.add(dir);
+  void refreshFileTree(null, { keepCache: true });
+  scheduleSessionPersist();
+}
+
+/**
+ * Re-render the sidebar file tree.
+ * Project mode: rooted at the project folder; `focusDir` only expands its ancestors so the file is revealed.
+ * Loose mode: `focusDir` becomes the new root (legacy behaviour, with ".." to go up).
+ */
+async function refreshFileTree(focusDir?: string | null, opts?: { keepCache?: boolean }) {
+  const proj = activeProject();
+  if (proj) {
+    if (focusDir) ancestorDirsWithin(proj.rootPath, focusDir).forEach(d => expandedDirs.add(d));
+  } else if (focusDir) {
+    looseTreeRoot = focusDir;
+    currentDirPath = focusDir;
+  }
+  if (!opts?.keepCache) treeChildrenCache.clear();
+
+  const root = proj ? proj.rootPath : looseTreeRoot;
+  const seq = ++treeRenderSeq;
+  const listEl = document.getElementById('files-list')!;
+  const dirLabel = document.getElementById('files-dir-name')!;
+
+  if (!root) {
+    dirLabel.textContent = '当前目录';
+    dirLabel.title = '';
+    listEl.replaceChildren(Object.assign(document.createElement('div'), {
+      className: 'ml-empty-hint',
+      textContent: '尚未打开文件夹'
+    }));
     return;
   }
 
-  const activePath = tabManager.getActiveTab().filePath;
-  editableFiles.forEach(f => {
-    const fmt = detectDocFormat(f.name);
-    const icon = fmt === 'json' ? '{}' : fmt === 'code' ? '</>' : fmt === 'html' ? '🌐' : fmt === 'text' ? '📄' : '📝';
-    const div = document.createElement('div');
-    div.className = `ml-file-item ${f.path === activePath ? 'active' : ''}`;
-    div.dataset.filePath = f.path;
-    div.textContent = `${icon} ${f.name}`;
-    div.title = f.path;
-    div.addEventListener('click', () => void openFileAtPath(f.path));
-    listEl.appendChild(div);
-  });
+  const rows: HTMLElement[] = [];
+  if (!proj) {
+    const parentDir = root.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
+    if (parentDir !== root) {
+      const up = buildTreeRow(0, '', '↩ .. (上一级目录)', parentDir);
+      up.addEventListener('click', () => void refreshFileTree(parentDir));
+      rows.push(up);
+    }
+  }
+  const treeRows = await buildTreeRows(root, 0);
+  if (seq !== treeRenderSeq) return; // a newer refresh superseded this one
+
+  dirLabel.textContent = proj ? proj.name : formatShortDirPath(root);
+  dirLabel.title = root;
+  rows.push(...treeRows);
+  if (!treeRows.length) {
+    rows.push(Object.assign(document.createElement('div'), {
+      className: 'ml-empty-hint',
+      textContent: '该目录下暂无 MD / JSON / TXT 文件'
+    }));
+  }
+  listEl.replaceChildren(...rows);
 }
 
 // ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
@@ -1925,6 +2042,7 @@ document.addEventListener('click', (e) => {
   if (!t.closest('#ml-ctx-menu')) ctxMenuEl.classList.add('hidden');
   if (!t.closest('#ml-export-pop') && !t.closest('#btn-export')) exportPopEl.classList.add('hidden');
   if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
+  if (!t.closest('#ml-project-pop') && !t.closest('#btn-project-switch')) projectPopEl.classList.add('hidden');
   if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
     composerEl.classList.add('hidden');
     composerState = null;
@@ -1936,6 +2054,7 @@ function syncPopOpenClass() {
   const histEl = document.getElementById('ml-history-modal');
   const anyOpen =
     !newTabPopEl.classList.contains('hidden') ||
+    !projectPopEl.classList.contains('hidden') ||
     !exportPopEl.classList.contains('hidden') ||
     !ctxMenuEl.classList.contains('hidden') ||
     !settingsModalEl.classList.contains('hidden') ||
@@ -2153,10 +2272,7 @@ document.getElementById('btn-open')!.addEventListener('click', async () => {
 });
 document.getElementById('btn-open-folder')!.addEventListener('click', async () => {
   const res = await invokeNative<{ path?: string }>('openFolderDialog');
-  if (res?.path) {
-    await refreshFileTree(res.path);
-    scheduleSessionPersist();
-  }
+  if (res?.path) await openFolderAsProject(res.path);
 });
 document.getElementById('btn-reveal-dir')!.addEventListener('click', () => {
   const tab = tabManager.getActiveTab();
@@ -3183,6 +3299,11 @@ window.addEventListener('keydown', (e) => {
       closeHistoryModal();
       return;
     }
+    if (!projectPopEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeProjectPop();
+      return;
+    }
   }
 
   // Ctrl+Tab / Ctrl+Shift+Tab switches tabs like Notepad++ & Chrome
@@ -3212,7 +3333,7 @@ window.addEventListener('keydown', (e) => {
   // In browser/Vite mode, handle menu shortcuts directly (in native app, NSMenu dispatches menuAction)
   if (!isNative()) {
     if (k === 's') { e.preventDefault(); void saveCurrentFile(); return; }
-    if (k === 'o') { e.preventDefault(); document.getElementById('btn-open')!.click(); return; }
+    if (k === 'o' && !e.shiftKey) { e.preventDefault(); document.getElementById('btn-open')!.click(); return; }
     if (k === 'n' || (k === 't' && !e.shiftKey)) { e.preventDefault(); createNewDocumentTab('markdown'); return; }
     if (k === 'w' && !e.shiftKey) { e.preventDefault(); void requestCloseTab(tabManager.getActiveTab().id); return; }
     if (k === '/') { e.preventDefault(); toggleSourceMode(); return; }
@@ -3242,6 +3363,7 @@ window.addEventListener('keydown', (e) => {
     findInput.select();
   } else if (k === 'f' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-focus')!.click(); }
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
+  else if (k === 'o' && e.shiftKey) { e.preventDefault(); toggleProjectPop(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }
   else if (k === 'r' && e.shiftKey) { e.preventDefault(); applyAnnotation('red'); }
   else if (k === 'b' && e.shiftKey) { e.preventDefault(); applyAnnotation('blue'); }
@@ -3269,13 +3391,7 @@ onNativeEvent('openFile', (payload) => {
 
 onNativeEvent('openFolder', (payload) => {
   const { path } = payload as { path: string };
-  if (path) {
-    sidebarEl.classList.remove('collapsed');
-    document.getElementById('btn-sidebar')!.classList.add('active');
-    document.querySelector<HTMLButtonElement>('[data-side-tab="files"]')?.click();
-    void refreshFileTree(path);
-    scheduleSessionPersist();
-  }
+  if (path) void openFolderAsProject(path);
 });
 
 onNativeEvent('dragHover', (payload) => {
@@ -3388,9 +3504,8 @@ async function handleWindowCloseRequest() {
       }
     }
   }
-  // Persist full session (including untitled drafts!) to session.json so nothing is lost on reopen
-  const session = tabManager.toPersistedSession(currentDirPath);
-  await invokeNative('saveSession', { session }).catch(() => {});
+  // Persist full workspace session (every project, including untitled drafts!) so nothing is lost on reopen
+  await persistWorkspaceSession().catch(() => {});
   await invokeNative('confirmCloseWindow').catch(() => {});
 }
 
@@ -3398,72 +3513,344 @@ onNativeEvent('requestWindowClose', () => {
   void handleWindowCloseRequest();
 });
 
-async function restorePreviousSession() {
-  try {
-    const saved = await invokeNative<Partial<PersistedSession>>('loadSession');
-    if (!saved || !Array.isArray(saved.tabs) || saved.tabs.length === 0) return;
+/**
+ * Rebuild TabSessions from persisted entries: disk-backed tabs are re-read from disk (fresh content),
+ * while untitled drafts and unsaved disk edits (e.g. mid-edit invalid JSON) are restored from their draft.
+ */
+async function restoreTabsFromEntries(entries: PersistedTabEntry[]): Promise<TabSession[]> {
+  const restoredTabs: TabSession[] = [];
+  for (const entry of entries) {
+    if (entry.filePath && entry.isDirty && entry.draftContent !== undefined) {
+      restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
+      continue;
+    }
+    if (entry.filePath) {
+      try {
+        const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', {
+          path: entry.filePath
+        });
+        const fmt = detectDocFormat(entry.filePath);
+        if (fmt === 'unsupported') continue;
 
-    const restoredTabs: TabSession[] = [];
-    for (const entry of saved.tabs) {
-      if (entry.filePath) {
-        try {
-          const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', {
+        let sidecarItems: AnnotationItem[] | undefined;
+        const useInline = supportsInlineAnnotationComment(fmt) && config.annotationStorage === 'inline_comment';
+        if (!useInline) {
+          const side = await invokeNative<{ items?: AnnotationItem[] }>('loadSidecarAnnotations', {
             path: entry.filePath
-          });
-          const fmt = detectDocFormat(entry.filePath);
-          if (fmt === 'unsupported') continue;
-
-          let cleanContent = res.content;
-          let annotations: AnnotationItem[] = [];
-          if (supportsInlineAnnotationComment(fmt) && config.annotationStorage === 'inline_comment') {
-            const tempMgr = new TabManager('');
-            const opened = tempMgr.openOrActivateFile({
-              filePath: entry.filePath,
-              dirPath: res.dir,
-              title: res.name,
-              rawContent: res.content,
-              annotationStorage: 'inline_comment'
-            });
-            restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
-            continue;
-          } else {
-            const side = await invokeNative<{ items?: AnnotationItem[] }>('loadSidecarAnnotations', {
-              path: entry.filePath
-            }).catch(() => ({ items: [] }));
-            annotations = Array.isArray(side.items) ? side.items : [];
-            const tempMgr = new TabManager('');
-            const opened = tempMgr.openOrActivateFile({
-              filePath: entry.filePath,
-              dirPath: res.dir,
-              title: res.name,
-              rawContent: cleanContent,
-              annotationStorage: 'sidecar',
-              sidecarItems: annotations
-            });
-            restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
-            continue;
-          }
-        } catch {
-          // File was deleted or moved outside MarkLite: skip silently unless draftContent exists
-          if (entry.draftContent !== undefined) {
-            restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
-          }
+          }).catch(() => ({ items: [] }));
+          sidecarItems = Array.isArray(side.items) ? side.items : [];
         }
-      } else if (entry.draftContent !== undefined) {
-        restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
+        const tempMgr = new TabManager('');
+        const opened = tempMgr.openOrActivateFile({
+          filePath: entry.filePath,
+          dirPath: res.dir,
+          title: res.name,
+          rawContent: res.content,
+          annotationStorage: useInline ? 'inline_comment' : 'sidecar',
+          sidecarItems
+        });
+        restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
+      } catch {
+        // File was deleted or moved outside MarkLite: skip silently unless draftContent exists
+        if (entry.draftContent !== undefined) {
+          restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
+        }
       }
+    } else if (entry.draftContent !== undefined) {
+      restoredTabs.push(tabManager.createDraftTabFromPersisted(entry));
     }
+  }
+  return restoredTabs;
+}
 
-    if (restoredTabs.length > 0) {
-      tabManager.replaceAllWithRestoredTabs(restoredTabs, saved.activeIndex ?? 0);
-      if (saved.lastDirPath) {
-        currentDirPath = saved.lastDirPath;
-      }
+/** Replace the live TabManager with the active workspace key's persisted session. */
+async function hydrateActiveWorkspace() {
+  const entry = workspace.getSession(workspace.activeKey);
+  const proj = activeProject();
+  tabManager = new TabManager(WELCOME_MD);
+  expandedDirs = new Set(entry?.expandedDirs ?? []);
+  currentDirPath = entry?.lastDirPath ?? proj?.rootPath ?? null;
+  looseTreeRoot = proj ? null : currentDirPath;
+  treeChildrenCache.clear();
+  if (entry && entry.tabs.length) {
+    try {
+      const restored = await restoreTabsFromEntries(entry.tabs);
+      if (restored.length) tabManager.replaceAllWithRestoredTabs(restored, entry.activeIndex ?? 0);
+    } catch {
+      // Ignore corrupt session and keep welcome tab
     }
-  } catch {
-    // Ignore corrupt session and keep welcome tab
   }
 }
+
+async function loadWorkspaceState() {
+  try {
+    projects = sanitizeProjects(await invokeNative<unknown>('loadProjects'));
+  } catch {
+    projects = [];
+  }
+  try {
+    const raw = await invokeNative<unknown>('loadSession');
+    const migrated = migrateWorkspaceSession(raw, projects.map(p => p.id));
+    workspace.setActive(migrated.activeKey);
+    for (const [key, entry] of Object.entries(migrated.sessions)) workspace.setSession(key, entry);
+  } catch {
+    // keep empty workspace
+  }
+}
+
+function saveProjectRegistry(): Promise<unknown> {
+  return invokeNative('saveProjects', { registry: toRegistryFile(projects) }).catch(() => {});
+}
+
+// ── Project Switching ──
+async function switchProject(key: string) {
+  if (isSwitchingProject || key === workspace.activeKey) return;
+  if (key !== LOOSE_KEY && !projects.some(p => p.id === key)) return;
+  isSwitchingProject = true;
+  try {
+    if (sessionSaveTimer) {
+      window.clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+    }
+    captureActiveTabSnapshot();
+    // Flush disk-backed edits now; untitled drafts (and invalid JSON) travel inside the persisted session
+    for (const t of tabManager.getTabs()) {
+      clearAutoSaveTimer(t.id);
+      if (t.filePath && t.isDirty && (t.format !== 'json' || validateJsonContent(t.content).valid)) {
+        await saveTabToDisk(t, true).catch(() => false);
+      }
+    }
+    captureActiveSessionIntoWorkspace();
+
+    workspace.setActive(key);
+    if (key !== LOOSE_KEY) {
+      projects = touchProject(projects, key, Date.now());
+      void saveProjectRegistry();
+    }
+    await hydrateActiveWorkspace();
+    mountActiveTabIntoEditors();
+    renderProjectBar();
+    await refreshFileTree().catch(() => {});
+  } finally {
+    isSwitchingProject = false;
+  }
+  await persistWorkspaceSession().catch(() => {});
+  showToast(`已切换到「${activeProject()?.name ?? '未归属文件'}」`);
+}
+
+function revealFilesPane() {
+  sidebarEl.classList.remove('collapsed');
+  document.getElementById('btn-sidebar')!.classList.add('active');
+  document.querySelector<HTMLButtonElement>('[data-side-tab="files"]')?.click();
+}
+
+async function openFolderAsProject(path: string) {
+  const res = upsertProject(projects, path, Date.now());
+  projects = res.projects;
+  await saveProjectRegistry();
+  revealFilesPane();
+  if (res.project.id === workspace.activeKey) {
+    renderProjectBar();
+    await refreshFileTree().catch(() => {});
+    return;
+  }
+  await switchProject(res.project.id);
+}
+
+async function removeProjectById(id: string) {
+  if (workspace.activeKey === id) await switchProject(LOOSE_KEY);
+  if (workspace.activeKey === id) return; // switch was blocked
+  projects = removeProject(projects, id);
+  workspace.removeSession(id);
+  await saveProjectRegistry();
+  await persistWorkspaceSession().catch(() => {});
+  renderProjectBar();
+}
+
+function countUnsavedDraftsForProject(id: string): number {
+  if (id === workspace.activeKey) {
+    captureActiveTabSnapshot();
+    return tabManager.hasUnsavedUntitledTabs().length;
+  }
+  return workspace.countUnsavedDrafts(id);
+}
+
+// ── Project Bar & Switcher Popover ──
+const projectPopEl = document.getElementById('ml-project-pop')!;
+const projectSwitchBtn = document.getElementById('btn-project-switch')!;
+
+function renderProjectBar() {
+  const proj = activeProject();
+  const nameEl = document.getElementById('project-name')!;
+  nameEl.textContent = proj ? proj.name : '未归属文件';
+  projectSwitchBtn.title = proj ? `${proj.rootPath}\n切换项目 (⌘⇧O)` : '切换项目 (⌘⇧O)';
+  if (!projectPopEl.classList.contains('hidden')) renderProjectPop();
+}
+
+function makeIconButton(text: string, title: string, onClick: () => void): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.className = 'ml-project-act';
+  btn.textContent = text;
+  btn.title = title;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onClick();
+  });
+  return btn;
+}
+
+function beginRenameProject(row: HTMLElement, proj: ProjectEntry) {
+  const nameEl = row.querySelector<HTMLElement>('.ml-project-row-name');
+  if (!nameEl) return;
+  const input = document.createElement('input');
+  input.className = 'ml-project-rename';
+  input.value = proj.name;
+  let done = false;
+  const commit = (save: boolean) => {
+    if (done) return;
+    done = true;
+    if (save) {
+      projects = renameProject(projects, proj.id, input.value);
+      void saveProjectRegistry();
+      if (proj.id === workspace.activeKey) {
+        updatePathBreadcrumb(tabManager.getActiveTab());
+        void refreshFileTree(null, { keepCache: true });
+      }
+    }
+    renderProjectBar();
+  };
+  input.addEventListener('click', e => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') commit(true);
+    else if (e.key === 'Escape') commit(false);
+  });
+  input.addEventListener('blur', () => commit(true));
+  nameEl.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+function renderProjectPop() {
+  const items: HTMLElement[] = [];
+  const head = document.createElement('div');
+  head.className = 'ml-project-pop-hd';
+  head.textContent = '项目';
+  items.push(head);
+
+  const sorted = sortProjects(projects);
+  if (!sorted.length) {
+    items.push(Object.assign(document.createElement('div'), {
+      className: 'ml-project-empty',
+      textContent: '还没有项目：添加一个文件夹，或把文件夹拖进窗口'
+    }));
+  }
+  for (const proj of sorted) {
+    const row = document.createElement('div');
+    row.className = 'ml-project-row';
+    row.classList.toggle('active', proj.id === workspace.activeKey);
+    row.dataset.projectId = proj.id;
+    row.title = proj.rootPath;
+
+    const main = document.createElement('div');
+    main.className = 'ml-project-row-main';
+    const name = document.createElement('div');
+    name.className = 'ml-project-row-name';
+    name.textContent = `${proj.pinned ? '★ ' : ''}${proj.name}`;
+    const sub = document.createElement('div');
+    sub.className = 'ml-project-row-path';
+    sub.textContent = formatShortDirPath(proj.rootPath);
+    main.append(name, sub);
+
+    const acts = document.createElement('div');
+    acts.className = 'ml-project-acts';
+    acts.append(
+      makeIconButton(proj.pinned ? '★' : '☆', proj.pinned ? '取消置顶' : '置顶', () => {
+        projects = togglePinProject(projects, proj.id);
+        void saveProjectRegistry();
+        renderProjectPop();
+      }),
+      makeIconButton('✎', '改名（只改显示名，不改文件夹）', () => beginRenameProject(row, proj))
+    );
+    const removeBtn = makeIconButton('✕', '从列表移除（不删除磁盘文件）', () => {
+      const drafts = countUnsavedDraftsForProject(proj.id);
+      if (drafts > 0 && removeBtn.dataset.armed !== '1') {
+        removeBtn.dataset.armed = '1';
+        removeBtn.textContent = `丢弃 ${drafts} 个草稿并移除？`;
+        removeBtn.classList.add('armed');
+        return;
+      }
+      void removeProjectById(proj.id);
+    });
+    removeBtn.classList.add('danger');
+    acts.append(removeBtn);
+
+    row.append(main, acts);
+    row.addEventListener('click', () => {
+      closeProjectPop();
+      void switchProject(proj.id);
+    });
+    items.push(row);
+  }
+
+  items.push(Object.assign(document.createElement('div'), { className: 'ml-ctx-div' }));
+  const loose = document.createElement('button');
+  loose.className = 'ml-ctx-item';
+  loose.classList.toggle('active', workspace.activeKey === LOOSE_KEY);
+  loose.dataset.projectId = LOOSE_KEY;
+  loose.textContent = `${workspace.activeKey === LOOSE_KEY ? '✓ ' : ''}📄 未归属文件`;
+  loose.addEventListener('click', () => {
+    closeProjectPop();
+    void switchProject(LOOSE_KEY);
+  });
+  const add = document.createElement('button');
+  add.className = 'ml-ctx-item';
+  add.id = 'btn-project-add';
+  add.textContent = '＋ 添加项目文件夹…';
+  add.addEventListener('click', async () => {
+    closeProjectPop();
+    const res = await invokeNative<{ path?: string }>('openFolderDialog');
+    if (res?.path) await openFolderAsProject(res.path);
+  });
+  items.push(loose, add);
+  projectPopEl.replaceChildren(...items);
+}
+
+function openProjectPop() {
+  const rect = projectSwitchBtn.getBoundingClientRect();
+  projectPopEl.style.left = `${Math.max(8, rect.left)}px`;
+  projectPopEl.style.top = `${rect.bottom + 4}px`;
+  projectPopEl.style.width = `${Math.max(rect.width, 280)}px`;
+  renderProjectPop();
+  projectPopEl.classList.remove('hidden');
+  syncPopOpenClass();
+}
+
+function closeProjectPop() {
+  projectPopEl.classList.add('hidden');
+  syncPopOpenClass();
+}
+
+function toggleProjectPop() {
+  if (projectPopEl.classList.contains('hidden')) {
+    sidebarEl.classList.remove('collapsed');
+    document.getElementById('btn-sidebar')!.classList.add('active');
+    openProjectPop();
+  } else {
+    closeProjectPop();
+  }
+}
+
+projectSwitchBtn.addEventListener('pointerdown', () => {
+  if (projectPopEl.classList.contains('hidden')) {
+    appEl.classList.add('pop-open');
+    void htmlWorkspaceEl.offsetHeight;
+  }
+});
+projectSwitchBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  toggleProjectPop();
+});
 
 // ── Bootstrap ──
 (async () => {
@@ -3474,11 +3861,13 @@ async function restorePreviousSession() {
     }
   } catch { /* use defaults */ }
 
-  await restorePreviousSession();
+  await loadWorkspaceState();
+  await hydrateActiveWorkspace();
   applyConfigToUI();
   mountActiveTabIntoEditors();
-  if (currentDirPath) {
-    void refreshFileTree(currentDirPath).catch(() => {});
+  renderProjectBar();
+  if (activeProject() || looseTreeRoot) {
+    void refreshFileTree().catch(() => {});
   }
   invokeNative('ready').catch(() => {});
 })();

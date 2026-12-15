@@ -23,7 +23,11 @@ async function seedVirtualWorkspace(page: Page) {
       '/workspace/metrics.json': '{"service":"marklite","qps":12800,"ok":true}',
       '/workspace/helper.js': 'export function sum(a, b) {\n  return a + b;\n}\n',
       '/workspace/server.txt': '2026-12-15 12:00:00 INFO Server started on port 8080\n2026-12-15 12:01:00 WARN High latency spike\n',
-      '/workspace/report.html': '<!doctype html><html><body><h1>Interactive HTML Report</h1><script>try { window.parent.__bridge_leaked = 1; } catch (e) {}</script></body></html>'
+      '/workspace/report.html': '<!doctype html><html><body><h1>Interactive HTML Report</h1><script>try { window.parent.__bridge_leaked = 1; } catch (e) {}</script></body></html>',
+      '/projects/alpha/README.md': '# Alpha README\n',
+      '/projects/alpha/docs/guide.md': '# Alpha Guide\n',
+      '/projects/alpha/node_modules/pkg/readme.md': '# should be hidden\n',
+      '/projects/beta/notes.md': '# Beta Notes\n'
     };
     localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
 
@@ -504,6 +508,96 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('#settings-body')).toContainText('纯净文本 / 表格分列复制');
     await page.keyboard.press('Escape');
     await expect(page.locator('#ml-settings-modal')).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('8. Project workspace: folder becomes project, expandable tree, per-project tab sets & restore after reload', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+
+    // A loose file opened before any project exists stays in the "loose" workspace
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    // Dropping a folder registers it as a project and switches to it with a fresh tab set
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('欢迎使用.md');
+
+    // Tree rooted at project: dirs first, node_modules hidden, lazy expand
+    const docsRow = page.locator('#files-list [data-dir-path="/projects/alpha/docs"]');
+    await expect(docsRow).toBeVisible();
+    await expect(page.locator('#files-list [data-dir-path="/projects/alpha/node_modules"]')).toHaveCount(0);
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]')).toHaveCount(0);
+    await docsRow.click();
+    await page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('guide.md');
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('alpha / docs /');
+    await page.locator('#files-list [data-file-path="/projects/alpha/README.md"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+
+    // Second project gets its own tab set
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/beta/' }));
+    await expect(page.locator('#project-name')).toHaveText('beta');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await page.locator('#files-list [data-file-path="/projects/beta/notes.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+
+    // Switch back via the popover: alpha's tabs and tree expansion are restored
+    await page.click('#btn-project-switch');
+    await expect(page.locator('#ml-project-pop')).toBeVisible();
+    await expect(page.locator('#ml-project-pop .ml-project-row')).toHaveCount(2);
+    await page.locator('#ml-project-pop .ml-project-row', { hasText: 'alpha' }).click();
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+    await expect(page.locator('#doc-title')).toHaveText('README.md');
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/guide.md"]')).toBeVisible();
+
+    // Loose workspace still holds the original file
+    await page.click('#btn-project-switch');
+    await page.locator('#ml-project-pop [data-project-id="__loose__"]').click();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    // Rename (display only) via ⌘⇧O popover
+    await page.keyboard.press('Meta+Shift+O');
+    await expect(page.locator('#ml-project-pop')).toBeVisible();
+    const betaRow = page.locator('#ml-project-pop .ml-project-row', { hasText: 'beta' });
+    await betaRow.hover();
+    await betaRow.locator('.ml-project-act[title^="改名"]').click();
+    await page.locator('.ml-project-rename').fill('Beta 知识库');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#ml-project-pop .ml-project-row', { hasText: 'Beta 知识库' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#ml-project-pop')).toBeHidden();
+
+    // Reload: registry + every project's session survive
+    await page.waitForTimeout(600);
+    await page.reload();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await page.click('#btn-project-switch');
+    await page.locator('#ml-project-pop .ml-project-row', { hasText: 'Beta 知识库' }).click();
+    await expect(page.locator('#project-name')).toHaveText('Beta 知识库');
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await expect(page.locator('#doc-dir-crumb')).toHaveText('Beta 知识库 /');
+
+    // Remove project: only unregisters, falls back to loose workspace
+    await page.click('#btn-project-switch');
+    const activeRow = page.locator('#ml-project-pop .ml-project-row.active');
+    await activeRow.hover();
+    await activeRow.locator('.ml-project-act.danger').click();
+    await expect(page.locator('#project-name')).toHaveText('未归属文件');
+    await page.click('#btn-project-switch');
+    await expect(page.locator('#ml-project-pop .ml-project-row')).toHaveCount(1);
 
     expect(errors).toEqual([]);
   });
