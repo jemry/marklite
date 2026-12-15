@@ -776,6 +776,8 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('#doc-title')).toHaveText('notes.md');
     await expect(page.locator('#ml-find-bar')).toBeVisible();
     await expect(page.locator('#find-input')).toHaveValue('需求');
+    // Counter follows the jumped-to (2nd) occurrence instead of resetting to 1
+    await expect(page.locator('#ml-find-bar')).toContainText('2/2');
 
     expect(errors).toEqual([]);
   });

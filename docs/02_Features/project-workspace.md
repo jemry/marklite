@@ -1,6 +1,6 @@
 # 项目工作区（Project Workspace）P0 规格
 
-> 分支：`feat/project-workspace`　状态：P0、P1 已验收，P2 开发中
+> 分支：`feat/project-workspace`　状态：P0、P1、P2 均已通过真机验收
 
 ## 1. 目标
 

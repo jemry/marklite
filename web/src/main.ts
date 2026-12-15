@@ -4290,16 +4290,25 @@ async function openSearchHit(hit: SearchHit, query: string, caseSensitive: boole
     for (let i = 0; i <= hit.occurrence; i++) {
       if (!winFind.find?.(query, caseSensitive, false, false)) break;
     }
+    syncFindCounter(Math.min(hit.occurrence, findMatches.length - 1));
   } else {
     const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
     if (isCodeHighlightMode) toggleCodeHighlightPreview();
     const start = offsetOfLineColumn(ta.value, hit.line, hit.column);
     ta.focus();
     ta.setSelectionRange(start, start + hit.length);
+    syncFindCounter(findMatches.findIndex(m => m.start === start));
     // Scroll the selected line to roughly the upper third of the viewport
     const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 20;
     scrollerEl.scrollTop = Math.max(0, ta.offsetTop + (hit.line - 1) * lineHeight - scrollerEl.clientHeight / 3);
   }
+}
+
+/** Keep the find bar's "n/total" counter in step with the match a search hit jumped to. */
+function syncFindCounter(idx: number) {
+  if (idx < 0 || idx >= findMatches.length) return;
+  findActiveIdx = idx;
+  findStatEl.textContent = `${idx + 1}/${findMatches.length}`;
 }
 
 function focusProjectSearch() {
