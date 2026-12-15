@@ -22,8 +22,12 @@
       </div>
 
       <div class="ml-tb-center" id="ml-drag-region">
+        <button class="ml-dir-crumb hidden" id="doc-dir-crumb" title="点击在 Finder 中定位此文件"></button>
         <span class="ml-doc-title" id="doc-title">未命名.md</span>
         <span class="ml-doc-dot" id="doc-dirty-dot" title="有未保存更改"></span>
+        <button class="ml-copy-path-btn hidden" id="btn-copy-path" title="复制完整文件路径">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </button>
       </div>
 
       <div class="ml-tb-right">
@@ -68,8 +72,11 @@
 
         <div class="ml-side-pane hidden" id="pane-files">
           <div class="ml-files-hd">
-            <span id="files-dir-name">当前目录</span>
-            <button class="ml-mini-btn" id="btn-open-folder" title="切换文件夹">打开</button>
+            <span id="files-dir-name" class="ml-files-dir-path" title="当前目录">当前目录</span>
+            <div style="display:flex;gap:4px;flex-shrink:0">
+              <button class="ml-mini-btn" id="btn-reveal-dir" title="在 Finder 中打开当前目录">Finder</button>
+              <button class="ml-mini-btn" id="btn-open-folder" title="切换文件夹">打开</button>
+            </div>
           </div>
           <div id="files-list" class="ml-files-list"></div>
         </div>

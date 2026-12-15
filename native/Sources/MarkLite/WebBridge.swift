@@ -33,6 +33,22 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "revealInFinder":
+            guard let path = payload["path"] as? String else {
+                resolve(id: id, ok: false, data: "Missing path")
+                return
+            }
+            let url = URL(fileURLWithPath: path)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &isDir) {
+                if isDir.boolValue {
+                    NSWorkspace.shared.open(url)
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
         case "readFile":
             guard let path = payload["path"] as? String else {
                 resolve(id: id, ok: false, data: "Missing path")

@@ -16,7 +16,6 @@ import Placeholder from '@tiptap/extension-placeholder';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import { Markdown } from 'tiptap-markdown';
 import { common, createLowlight } from 'lowlight';
-import katex from 'katex';
 import mermaid from 'mermaid';
 
 import {
@@ -43,6 +42,11 @@ import {
   renderFrontmatterCard,
   serializeFrontmatter
 } from './editor/Frontmatter';
+import {
+  enhanceEditorDOM,
+  formatShortDirPath,
+  protectPseudoXmlTags
+} from './editor/AiMarkdownCompat';
 import { cancelStream, resolveProvider, streamChat } from './ai/AiService';
 import { renderSettingsModal } from './ai/ConfigModal';
 
@@ -100,7 +104,9 @@ let diagramTimer: number | null = null;
 
 // ── DOM References ──
 const appEl = document.getElementById('app')!;
+const docDirCrumbEl = document.getElementById('doc-dir-crumb')!;
 const docTitleEl = document.getElementById('doc-title')!;
+const copyPathBtnEl = document.getElementById('btn-copy-path')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
@@ -228,43 +234,23 @@ function updateFocusBlock() {
   if (node && node.parentElement === root) node.classList.add('is-focused-block');
 }
 
-// ── Mermaid & KaTeX Live Preview under fenced code blocks ──
+// ── Mermaid, KaTeX, GitHub Alerts & Code Block Enhancements ──
 function scheduleDiagramRender() {
   if (diagramTimer) window.clearTimeout(diagramTimer);
-  diagramTimer = window.setTimeout(renderDiagramsAndMath, 350);
+  diagramTimer = window.setTimeout(() => {
+    enhanceEditorDOM(editor.view.dom).catch(() => {});
+  }, 260);
 }
 
-async function renderDiagramsAndMath() {
-  const container = editor.view.dom;
-  container.querySelectorAll('.ml-rendered-diagram').forEach(el => el.remove());
-
-  const codeBlocks = container.querySelectorAll('pre > code');
-  let seq = 0;
-  for (const code of Array.from(codeBlocks)) {
-    const cls = code.className || '';
-    const pre = code.parentElement!;
-    if (cls.includes('language-mermaid')) {
-      const src = (code.textContent || '').trim();
-      if (!src) continue;
-      try {
-        const { svg } = await mermaid.render(`ml_mmd_${Date.now()}_${seq++}`, src);
-        const box = document.createElement('div');
-        box.className = 'ml-rendered-diagram';
-        box.contentEditable = 'false';
-        box.innerHTML = svg;
-        pre.insertAdjacentElement('afterend', box);
-      } catch { /* ignore invalid partial mermaid */ }
-    } else if (cls.includes('language-math') || cls.includes('language-latex')) {
-      const src = (code.textContent || '').trim();
-      if (!src) continue;
-      try {
-        const box = document.createElement('div');
-        box.className = 'ml-rendered-diagram';
-        box.contentEditable = 'false';
-        box.innerHTML = katex.renderToString(src, { displayMode: true, throwOnError: false });
-        pre.insertAdjacentElement('afterend', box);
-      } catch { /* ignore */ }
-    }
+function updatePathBreadcrumb() {
+  if (currentFilePath && currentDirPath) {
+    docDirCrumbEl.textContent = `${formatShortDirPath(currentDirPath)} /`;
+    docDirCrumbEl.title = `点击在 Finder 中定位：${currentFilePath}`;
+    docDirCrumbEl.classList.remove('hidden');
+    copyPathBtnEl.classList.remove('hidden');
+  } else {
+    docDirCrumbEl.classList.add('hidden');
+    copyPathBtnEl.classList.add('hidden');
   }
 }
 
@@ -275,6 +261,7 @@ async function openFileAtPath(path: string) {
     currentFilePath = path;
     currentDirPath = res.dir;
     docTitleEl.textContent = res.name;
+    updatePathBreadcrumb();
 
     let cleanMd = res.content;
     if (config.annotationStorage === 'inline_comment') {
@@ -294,7 +281,7 @@ async function openFileAtPath(path: string) {
       sourceEditor.value = cleanMd;
     } else {
       syncFrontmatterUI();
-      editor.commands.setContent(fmParsed.body, false);
+      editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
       restoreAnnotationsInEditor(editor, annotations);
     }
     setDirty(false);
@@ -336,20 +323,49 @@ async function saveCurrentFile() {
 }
 
 async function refreshFileTree(dir: string) {
+  currentDirPath = dir;
   const entries = await invokeNative<FileEntry[]>('listDir', { path: dir });
   const listEl = document.getElementById('files-list')!;
-  const parts = dir.split('/').filter(Boolean);
-  document.getElementById('files-dir-name')!.textContent = parts[parts.length - 1] || dir;
+  const dirLabel = document.getElementById('files-dir-name')!;
+  dirLabel.textContent = formatShortDirPath(dir);
+  dirLabel.title = dir;
   listEl.innerHTML = '';
+
+  // Parent directory item (..)
+  const parentDir = dir.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
+  if (parentDir !== dir) {
+    const up = document.createElement('div');
+    up.className = 'ml-file-item';
+    up.textContent = '↩ .. (上一级目录)';
+    up.addEventListener('click', () => refreshFileTree(parentDir));
+    listEl.appendChild(up);
+  }
+
+  // Subdirectories first, then Markdown/Text files
+  const dirs = entries.filter(e => e.isDir);
   const mdFiles = entries.filter(e => !e.isDir && /\.(md|markdown|mdx|txt)$/i.test(e.name));
-  if (!mdFiles.length) {
-    listEl.innerHTML = '<div class="ml-empty-hint">该目录下暂无 Markdown 文件</div>';
+
+  dirs.forEach(d => {
+    const div = document.createElement('div');
+    div.className = 'ml-file-item';
+    div.textContent = `📁 ${d.name}`;
+    div.addEventListener('click', () => refreshFileTree(d.path));
+    listEl.appendChild(div);
+  });
+
+  if (!dirs.length && !mdFiles.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ml-empty-hint';
+    empty.textContent = '该目录下暂无 Markdown 文件';
+    listEl.appendChild(empty);
     return;
   }
+
   mdFiles.forEach(f => {
     const div = document.createElement('div');
     div.className = `ml-file-item ${f.path === currentFilePath ? 'active' : ''}`;
     div.textContent = `📄 ${f.name}`;
+    div.title = f.path;
     div.addEventListener('click', () => openFileAtPath(f.path));
     listEl.appendChild(div);
   });
@@ -689,14 +705,29 @@ document.getElementById('btn-open')!.addEventListener('click', async () => {
 document.getElementById('btn-open-folder')!.addEventListener('click', async () => {
   const res = await invokeNative<{ path?: string }>('openFolderDialog');
   if (res?.path) {
-    currentDirPath = res.path;
     refreshFileTree(res.path);
+  }
+});
+document.getElementById('btn-reveal-dir')!.addEventListener('click', () => {
+  if (currentFilePath) invokeNative('revealInFinder', { path: currentFilePath }).catch(() => {});
+  else if (currentDirPath) invokeNative('revealInFinder', { path: currentDirPath }).catch(() => {});
+});
+docDirCrumbEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (currentFilePath) invokeNative('revealInFinder', { path: currentFilePath }).catch(() => {});
+});
+copyPathBtnEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (currentFilePath) {
+    navigator.clipboard.writeText(currentFilePath);
+    showToast('已复制完整文件路径');
   }
 });
 document.getElementById('btn-new')!.addEventListener('click', () => {
   currentFilePath = null;
   currentFrontmatter = null;
   docTitleEl.textContent = '未命名.md';
+  updatePathBreadcrumb();
   annotations = [];
   syncFrontmatterUI();
   editor.commands.setContent('# 新文档\n\n', false);
@@ -705,8 +736,9 @@ document.getElementById('btn-new')!.addEventListener('click', () => {
   updateStatsAndOutline();
 });
 
-// Native window dragging on titlebar center
+// Native window dragging on titlebar center (ignore clicks on breadcrumb/copy buttons)
 document.getElementById('ml-drag-region')!.addEventListener('mousedown', (e) => {
+  if ((e.target as HTMLElement).closest('button')) return;
   if (e.button === 0) invokeNative('startDrag').catch(() => {});
 });
 
@@ -753,7 +785,7 @@ function toggleSourceMode() {
     const fmParsed = extractFrontmatter(sourceEditor.value);
     currentFrontmatter = fmParsed.frontmatter;
     syncFrontmatterUI();
-    editor.commands.setContent(fmParsed.body, false);
+    editor.commands.setContent(protectPseudoXmlTags(fmParsed.body), false);
     restoreAnnotationsInEditor(editor, annotations);
     sourceEditor.classList.add('hidden');
     editorMount.classList.remove('hidden');

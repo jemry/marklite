@@ -186,6 +186,54 @@
 }
 .ml-fm-textarea:focus { border-color: var(--mac-accent); }
 
+/* GitHub Alerts / Obsidian Callouts */
+.ProseMirror blockquote.ml-alert {
+  border-left-width: 4px;
+  border-radius: 0 8px 8px 0;
+  padding: 10px 14px;
+  margin: 12px 0;
+  color: var(--doc-ink);
+}
+.ProseMirror blockquote.ml-alert .ml-alert-badge {
+  font: 700 11px/1.2 var(--font-mono);
+  letter-spacing: 0.04em;
+  margin-bottom: 5px;
+}
+.ProseMirror blockquote.ml-alert-note { border-left-color: #0969da; background: rgba(9, 105, 218, 0.08); }
+.ProseMirror blockquote.ml-alert-note .ml-alert-badge { color: #0969da; }
+.ProseMirror blockquote.ml-alert-tip { border-left-color: #1a7f37; background: rgba(26, 127, 55, 0.08); }
+.ProseMirror blockquote.ml-alert-tip .ml-alert-badge { color: #1a7f37; }
+.ProseMirror blockquote.ml-alert-important { border-left-color: #8250df; background: rgba(130, 80, 223, 0.08); }
+.ProseMirror blockquote.ml-alert-important .ml-alert-badge { color: #8250df; }
+.ProseMirror blockquote.ml-alert-warning { border-left-color: #bf8700; background: rgba(191, 135, 0, 0.10); }
+.ProseMirror blockquote.ml-alert-warning .ml-alert-badge { color: #9a6700; }
+.ProseMirror blockquote.ml-alert-caution { border-left-color: #cf222e; background: rgba(207, 34, 46, 0.08); }
+.ProseMirror blockquote.ml-alert-caution .ml-alert-badge { color: #cf222e; }
+
+/* Code Block Language Badge & Copy Button */
+.ProseMirror pre { padding-top: 30px; }
+.ml-code-toolbar {
+  position: absolute; top: 6px; right: 8px;
+  display: inline-flex; align-items: center; gap: 6px;
+  user-select: none;
+}
+.ml-code-lang {
+  font: 600 10.5px/1 var(--font-mono); color: var(--doc-muted);
+  text-transform: uppercase; letter-spacing: 0.03em;
+}
+.ml-code-copy {
+  border: 0.5px solid var(--doc-border); background: var(--surface); color: var(--doc-muted);
+  font: 500 11px/1.2 var(--font-ui); padding: 2px 7px; border-radius: 5px; cursor: pointer;
+}
+.ml-code-copy:hover { border-color: var(--mac-accent); color: var(--mac-accent); }
+
+/* HTML <details> native collapsible styling */
+.ProseMirror details {
+  border: 0.5px solid var(--doc-border); border-radius: 8px;
+  padding: 8px 12px; margin: 10px 0; background: var(--doc-code-bg);
+}
+.ProseMirror details summary { cursor: pointer; font-weight: 600; color: var(--doc-ink); }
+
 /* Mermaid & Math Preview Blocks */
 .ml-rendered-diagram {
   margin: 10px 0; padding: 12px; border-radius: 8px;

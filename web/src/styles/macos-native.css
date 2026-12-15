@@ -83,6 +83,21 @@ html, body {
   font-size: 13px; font-weight: 600; color: var(--ink-1);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.ml-dir-crumb {
+  border: 0; background: transparent; padding: 2px 6px; border-radius: 5px;
+  font: 500 12px/1.2 var(--font-ui); color: var(--ink-3);
+  cursor: pointer; max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background .12s, color .12s;
+}
+.ml-dir-crumb:hover { background: var(--surface-hover); color: var(--mac-accent); }
+.ml-copy-path-btn {
+  border: 0; background: transparent; color: var(--ink-3); padding: 3px; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.ml-copy-path-btn:hover { background: var(--surface-hover); color: var(--ink-1); }
+.ml-files-dir-path {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
 .ml-doc-dot {
   width: 6px; height: 6px; border-radius: 50%; background: var(--mac-accent);
   opacity: 0; transition: opacity .15s;
