@@ -1,0 +1,31 @@
+name: MarkLite CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-and-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Run pre-commit security, compliance, typecheck & unit tests
+        run: ./scripts/precommit_check.sh --all
+
+      - name: Build MarkLite.app
+        run: ./scripts/build_app.sh

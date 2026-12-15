@@ -1175,7 +1175,7 @@ const results = await redis.pipeline(keys.map(k =&gt; ['GET', k])).exec();</code
 
   <h2 id="s4">四、落地路线图（分 2 个里程碑交付）</h2>
   <ol>
-    <li><b>里程碑 P0（可设为 <code>.md</code> 默认打开器）</b>：创建 <code>/Users/yxw/code/person/marklite</code> 仓库 → 构建原生壳 + 打包 <code>MarkLite.app</code> → 接通 Typora 样式即时渲染（标题/列表/表格/代码高亮/KaTeX/Mermaid/大纲/文件树）→ 验证双击 <code>.md</code> 秒开与自动保存。</li>
+    <li><b>里程碑 P0（可设为 <code>.md</code> 默认打开器）</b>：创建 <code>./marklite</code> 仓库 → 构建原生壳 + 打包 <code>MarkLite.app</code> → 接通 Typora 样式即时渲染（标题/列表/表格/代码高亮/KaTeX/Mermaid/大纲/文件树）→ 验证双击 <code>.md</code> 秒开与自动保存。</li>
     <li><b>里程碑 P1（AI 定制化闭环）</b>：原生 SSE 流式请求引擎 → 多模型配置中心（OpenAI 兼容 / DeepSeek / Ollama）→ 划词与 <code>/ai</code> 自定义指令模板 + Diff 预览确认 → 文档侧边栏 Copilot。</li>
   </ol>
 
