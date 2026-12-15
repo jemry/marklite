@@ -195,6 +195,26 @@
     <!-- Hover Popover for Annotations -->
     <div class="ml-ann-pop hidden" id="ml-ann-pop"></div>
 
+    <!-- Sleek Frosted Inline Composer for Comment / Tag -->
+    <div class="ml-composer hidden" id="ml-ann-composer">
+      <div class="ml-comp-hd">
+        <span id="ml-comp-title">💬 添加评论</span>
+        <span class="ml-comp-hint" id="ml-comp-hint">⌘↵ 保存 · Esc 取消</span>
+      </div>
+      <div class="ml-comp-quote" id="ml-comp-quote"></div>
+      <div class="ml-comp-tags hidden" id="ml-comp-quick-tags">
+        <button class="ml-chip" data-qtag="待修改">#待修改</button>
+        <button class="ml-chip" data-qtag="核心结论">#核心结论</button>
+        <button class="ml-chip" data-qtag="风险点">#风险点</button>
+        <button class="ml-chip" data-qtag="待核实">#待核实</button>
+      </div>
+      <textarea class="ml-comp-input" id="ml-comp-input" rows="3" placeholder="输入评论内容..."></textarea>
+      <div class="ml-comp-ft">
+        <button class="ml-mini-btn" id="ml-comp-cancel">取消</button>
+        <button class="ml-btn-primary" id="ml-comp-save">保存</button>
+      </div>
+    </div>
+
     <!-- Slash Command Menu (/ai, /table, /code, /mermaid, /math) -->
     <div class="ml-slash-menu hidden" id="ml-slash-menu"></div>
 

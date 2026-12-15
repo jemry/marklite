@@ -117,6 +117,9 @@ const sourceEditor = document.getElementById('ml-source-editor') as HTMLTextArea
 const tableBarEl = document.getElementById('ml-table-bar')!;
 const ctxMenuEl = document.getElementById('ml-ctx-menu')!;
 const annPopEl = document.getElementById('ml-ann-pop')!;
+const composerEl = document.getElementById('ml-ann-composer')!;
+const composerInputEl = document.getElementById('ml-comp-input') as HTMLTextAreaElement;
+let composerState: { mode: 'comment' | 'tag'; from: number; to: number } | null = null;
 const diffCardEl = document.getElementById('ml-diff-card')!;
 const diffTitleEl = document.getElementById('diff-title')!;
 const diffBadgeEl = document.getElementById('diff-model-badge')!;
@@ -639,10 +642,74 @@ editorMount.addEventListener('contextmenu', (e) => {
 });
 
 document.addEventListener('click', (e) => {
-  if (!(e.target as HTMLElement).closest('#ml-ctx-menu')) ctxMenuEl.classList.add('hidden');
-  if (!(e.target as HTMLElement).closest('#ml-export-pop') && !(e.target as HTMLElement).closest('#btn-export')) {
-    exportPopEl.classList.add('hidden');
+  const t = e.target as HTMLElement;
+  if (!t.closest('#ml-ctx-menu')) ctxMenuEl.classList.add('hidden');
+  if (!t.closest('#ml-export-pop') && !t.closest('#btn-export')) exportPopEl.classList.add('hidden');
+  if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
+    composerEl.classList.add('hidden');
+    composerState = null;
   }
+});
+
+function openAnnotationComposer(mode: 'comment' | 'tag') {
+  const { from, to } = editor.state.selection;
+  if (from === to) {
+    showToast('请先选中一段文字');
+    return;
+  }
+  const quote = editor.state.doc.textBetween(from, to, ' ').trim();
+  if (!quote) return;
+
+  composerState = { mode, from, to };
+  document.getElementById('ml-comp-title')!.textContent = mode === 'comment' ? '💬 添加评论' : '🏷️ 添加标签';
+  document.getElementById('ml-comp-hint')!.textContent = mode === 'comment' ? '⌘↵ 保存 · Esc 取消' : 'Enter 保存 · Esc 取消';
+  document.getElementById('ml-comp-quote')!.textContent = `「${quote.slice(0, 60)}${quote.length > 60 ? '…' : ''}」`;
+  document.getElementById('ml-comp-quick-tags')!.classList.toggle('hidden', mode !== 'tag');
+  composerInputEl.rows = mode === 'comment' ? 3 : 1;
+  composerInputEl.placeholder = mode === 'comment' ? '输入批注或改稿意见...' : '输入标签名（或点上方快捷标签）...';
+  composerInputEl.value = '';
+
+  const coords = editor.view.coordsAtPos(to);
+  const left = Math.max(16, Math.min(coords.left, window.innerWidth - 350));
+  const top = Math.max(48, Math.min(coords.bottom + 10, window.innerHeight - 230));
+  composerEl.style.left = `${left}px`;
+  composerEl.style.top = `${top}px`;
+  composerEl.classList.remove('hidden');
+  composerInputEl.focus();
+}
+
+function submitAnnotationComposer() {
+  if (!composerState) return;
+  const val = composerInputEl.value.trim();
+  const { mode, from, to } = composerState;
+  composerEl.classList.add('hidden');
+  composerState = null;
+  if (!val) return;
+  editor.commands.setTextSelection({ from, to });
+  if (mode === 'comment') applyAnnotation('comment', val);
+  else applyAnnotation('tag', undefined, val.replace(/^#/, ''));
+}
+
+document.getElementById('ml-comp-cancel')!.addEventListener('click', () => {
+  composerEl.classList.add('hidden');
+  composerState = null;
+});
+document.getElementById('ml-comp-save')!.addEventListener('click', submitAnnotationComposer);
+composerInputEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    composerEl.classList.add('hidden');
+    composerState = null;
+  } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || composerState?.mode === 'tag')) {
+    e.preventDefault();
+    submitAnnotationComposer();
+  }
+});
+document.querySelectorAll<HTMLButtonElement>('[data-qtag]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    composerInputEl.value = btn.dataset.qtag || '';
+    submitAnnotationComposer();
+  });
 });
 
 ctxMenuEl.addEventListener('click', (e) => {
@@ -653,11 +720,9 @@ ctxMenuEl.addEventListener('click', (e) => {
     if (act === 'clear') {
       clearSelectionAnnotation();
     } else if (act === 'comment') {
-      const note = window.prompt('输入评论内容：');
-      if (note) applyAnnotation('comment', note);
+      openAnnotationComposer('comment');
     } else if (act === 'tag') {
-      const tag = window.prompt('输入标签名（不含 #）：');
-      if (tag) applyAnnotation('tag', undefined, tag.replace(/^#/, ''));
+      openAnnotationComposer('tag');
     } else {
       applyAnnotation(act as AnnotationStyle);
     }
@@ -1014,13 +1079,11 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'u' && e.shiftKey) { e.preventDefault(); applyAnnotation('underline'); }
   else if (k === 'm' && e.shiftKey) {
     e.preventDefault();
-    const note = window.prompt('输入评论内容：');
-    if (note) applyAnnotation('comment', note);
+    openAnnotationComposer('comment');
   }
   else if (k === 't' && e.shiftKey) {
     e.preventDefault();
-    const tag = window.prompt('输入标签名：');
-    if (tag) applyAnnotation('tag', undefined, tag.replace(/^#/, ''));
+    openAnnotationComposer('tag');
   }
   else if (k === 'e' && e.shiftKey) { e.preventDefault(); applyAnnotation('explain'); }
   else if (k === 'd' && !e.shiftKey) { e.preventDefault(); applyAnnotation('bookmark'); }

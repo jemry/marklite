@@ -347,6 +347,32 @@ html, body {
 }
 .ml-ann-pop-hd { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9aa4b5; margin-bottom: 5px; }
 
+/* Sleek macOS Frosted Inline Comment / Tag Composer */
+.ml-composer {
+  position: fixed; z-index: 75; width: 330px; padding: 12px;
+  background: var(--chrome-bg);
+  backdrop-filter: saturate(180%) blur(26px);
+  -webkit-backdrop-filter: saturate(180%) blur(26px);
+  border: 0.5px solid var(--border-strong); border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.ml-comp-hd { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
+.ml-comp-hint { font-size: 10.5px; font-weight: 500; color: var(--ink-3); }
+.ml-comp-quote {
+  font-size: 11.5px; color: var(--ink-2); padding: 5px 8px; border-radius: 6px;
+  background: var(--surface-hover); border-left: 2.5px solid var(--mac-accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ml-comp-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.ml-comp-input {
+  width: 100%; border: 0.5px solid var(--border-strong); border-radius: 8px;
+  background: var(--surface); color: var(--ink-1); padding: 8px 10px;
+  font: 13px/1.55 var(--font-ui); resize: vertical; outline: none;
+}
+.ml-comp-input:focus { border-color: var(--mac-accent); box-shadow: 0 0 0 2.5px var(--mac-accent-soft); }
+.ml-comp-ft { display: flex; justify-content: flex-end; gap: 6px; }
+
 /* Settings Modal */
 .ml-modal-backdrop {
   position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.36);
