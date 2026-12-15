@@ -57,13 +57,17 @@
 
 ## 界面实景预览
 
-| Night 深色主题 + 多标签 + 右侧 Copilot | macOS 原生顶部页签毛玻璃偏好设置窗口 (`⌘,`) |
+| Night 深色主题 · 批注卡片栏 + 右侧 AI Copilot | 右键毛玻璃菜单 · 零挤压划词批注 & AI 快捷指令 |
 | :---: | :---: |
-| ![Night + Copilot](docs/screenshots/02-editor-night-copilot.png) | ![Frosted Glass Settings](docs/screenshots/03-settings-ai.png) |
+| ![Night + Marks + Copilot](docs/screenshots/02-editor-night-copilot.png) | ![Frosted Context Menu](docs/screenshots/05-context-annotation-ai.png) |
 
-| 本地防丢版本历史 · 红绿行级 LCS Diff 与一键无损回退 (`⌘Y`) |
-| :---: |
-| ![Version History & Diff Rollback](docs/screenshots/04-version-history.png) |
+| macOS 原生顶部页签偏好设置 (`⌘,`) · 模型服务池 | macOS 原生顶部页签偏好设置 (`⌘,`) · 通用与外观 |
+| :---: | :---: |
+| ![Top-Tab Settings Providers](docs/screenshots/03-settings-providers.png) | ![Top-Tab Settings General](docs/screenshots/04-settings-general.png) |
+
+| JSON / 代码专属工作区 · 语法高亮预览与键值大纲联动 | 本地防丢版本历史 (`⌘Y`) · 红绿行级 LCS Diff 与无损回退 |
+| :---: | :---: |
+| ![JSON Multi-Format Workspace](docs/screenshots/06-json-workspace.png) | ![Version History & Diff Rollback](docs/screenshots/07-version-history.png) |
 
 ---
 
