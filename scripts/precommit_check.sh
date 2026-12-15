@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 echo "🔍 [1/5] 隐私与敏感信息扫描..."
-SCAN_DIRS=("native" "web/src" "scripts" "README.md" "AGENTS.md")
+SCAN_DIRS=("native" "web/src" "web/e2e" "docs" "scripts" "README.md" "AGENTS.md")
 SECRET_PATTERN='(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|/Users/[a-zA-Z0-9._-]+/)'
 if grep -rnE "$SECRET_PATTERN" "${SCAN_DIRS[@]}" --exclude="precommit_check.sh" 2>/dev/null; then
   echo "❌ 拦截：检测到疑似密钥、私钥或本机绝对路径，请清理后再提交！"

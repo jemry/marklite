@@ -1,12 +1,13 @@
 {
   "name": "marklite-web",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:ui": "npm run build && playwright test"
   },
   "dependencies": {
     "@tiptap/core": "^2.11.5",
@@ -28,7 +29,10 @@
     "tiptap-markdown": "^0.8.10"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/katex": "^0.16.7",
+    "fast-check": "^4.11.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
     "vitest": "^5.1.2"
