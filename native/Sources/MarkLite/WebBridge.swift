@@ -40,7 +40,11 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             let url = URL(fileURLWithPath: path)
             do {
-                let content = try String(contentsOf: url, encoding: .utf8)
+                let rawData = try Data(contentsOf: url)
+                let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+                let content = String(data: rawData, encoding: .utf8)
+                    ?? String(data: rawData, encoding: gb18030)
+                    ?? String(decoding: rawData, as: UTF8.self)
                 resolve(id: id, ok: true, data: [
                     "content": content,
                     "name": url.lastPathComponent,

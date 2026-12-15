@@ -50,8 +50,46 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 @MainActor
-final class MainWindowController: NSWindowController {
-    let webView: WKWebView
+final class MarkLiteWebView: WKWebView {
+    var onDropFile: ((String) -> Void)?
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if extractDroppedFileURL(sender) != nil {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let url = extractDroppedFileURL(sender) {
+            onDropFile?(url.path)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
+    private func extractDroppedFileURL(_ sender: NSDraggingInfo) -> URL? {
+        guard let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], let first = urls.first else { return nil }
+        let ext = first.pathExtension.lowercased()
+        let allowed = ["md", "markdown", "mdx", "mdown", "mkd", "txt"]
+        return allowed.contains(ext) ? first : nil
+    }
+}
+
+@MainActor
+final class MainWindowController: NSWindowController, WKNavigationDelegate {
+    let webView: MarkLiteWebView
     let bridge = WebBridge()
     private var pendingFilePath: String?
     private var isWebReady = false
@@ -84,7 +122,7 @@ final class MainWindowController: NSWindowController {
         let webRoot = MainWindowController.resolveWebRoot()
         cfg.setURLSchemeHandler(LocalWebSchemeHandler(webRoot: webRoot), forURLScheme: "marklite")
 
-        let wv = WKWebView(frame: vibrancy.bounds, configuration: cfg)
+        let wv = MarkLiteWebView(frame: vibrancy.bounds, configuration: cfg)
         wv.autoresizingMask = [.width, .height]
         wv.setValue(false, forKey: "drawsBackground")
         vibrancy.addSubview(wv)
@@ -92,6 +130,11 @@ final class MainWindowController: NSWindowController {
 
         self.webView = wv
         super.init(window: win)
+
+        wv.navigationDelegate = self
+        wv.onDropFile = { [weak self] path in
+            self?.openFile(path: path)
+        }
 
         bridge.webView = wv
         bridge.window = win
@@ -107,6 +150,28 @@ final class MainWindowController: NSWindowController {
         if let startUrl = URL(string: "marklite://app/index.html") {
             wv.load(URLRequest(url: startUrl))
         }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        if url.scheme == "marklite" || url.scheme == "about" {
+            decisionHandler(.allow)
+            return
+        }
+        if url.isFileURL {
+            openFile(path: url.path)
+            decisionHandler(.cancel)
+            return
+        }
+        if url.scheme == "http" || url.scheme == "https" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.cancel)
     }
 
     @available(*, unavailable)
