@@ -271,10 +271,24 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             let url = URL(fileURLWithPath: path)
             do {
-                try content.write(to: url, atomically: true, encoding: .utf8)
-                resolve(id: id, ok: true, data: ["ok": true])
+                try FileTimes.writePreservingCreationDate(content, to: url)
+                var result: [String: Any] = ["ok": true]
+                result.merge(FileTimes.times(atPath: path)) { _, new in new }
+                resolve(id: id, ok: true, data: result)
             } catch {
                 resolve(id: id, ok: false, data: error.localizedDescription)
+            }
+
+        case "statPath":
+            guard let path = payload["path"] as? String, !path.isEmpty else {
+                resolve(id: id, ok: false, data: "Missing path")
+                return
+            }
+            let times = FileTimes.times(atPath: path)
+            if times.isEmpty {
+                resolve(id: id, ok: false, data: "无法读取文件信息")
+            } else {
+                resolve(id: id, ok: true, data: times)
             }
 
         case "listDir":

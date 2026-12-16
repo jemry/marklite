@@ -34,6 +34,7 @@ if command -v swiftc >/dev/null 2>&1; then
     -framework AppKit \
     -framework WebKit \
     -framework UniformTypeIdentifiers \
+    "$ROOT/native/Sources/MarkLite/FileTimes.swift" \
     "$ROOT/native/Sources/MarkLite/WebBridge.swift" \
     "$ROOT/native/Sources/MarkLite/MainWindowController.swift" \
     "$ROOT/native/Sources/MarkLite/main.swift"
