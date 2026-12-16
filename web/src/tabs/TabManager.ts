@@ -24,6 +24,11 @@ export interface TabSession {
   isWelcome: boolean;
   scrollTop: number;
   selection: { from: number; to: number };
+  /** Created on disk by ⌘N inside a project: trashed on close if the user never wrote anything. */
+  autoCreated?: boolean;
+  /** File system times (ms) for the title bar; memory only, re-read from disk, never written to the session. */
+  createdAt?: number | null;
+  modifiedAt?: number | null;
 }
 
 export interface PersistedTabEntry {
@@ -37,6 +42,7 @@ export interface PersistedTabEntry {
   draftFrontmatter?: string | null;
   draftAnnotations?: AnnotationItem[];
   isDirty?: boolean;
+  autoCreated?: boolean;
 }
 
 export type TabCloseScope = 'self' | 'others' | 'right' | 'left' | 'all';
@@ -55,14 +61,11 @@ export class TabManager {
   private tabs: TabSession[] = [];
   private activeTabId = '';
   private untitledSeq = 1;
+  private readonly welcomeMd: string;
 
   constructor(initialWelcomeMd = '') {
-    const first = this.buildTab({
-      title: '欢迎使用.md',
-      format: 'markdown',
-      rawContent: initialWelcomeMd,
-      isWelcome: true
-    });
+    this.welcomeMd = initialWelcomeMd;
+    const first = this.buildWelcomeTab();
     this.tabs = [first];
     this.activeTabId = first.id;
   }
@@ -269,9 +272,14 @@ export class TabManager {
     }
   }
 
+  /**
+   * `whenEmpty` decides what replaces the last tab: an untitled draft (loose mode), or the welcome page
+   * (project mode, where every new document must go through ⌘N and land on disk).
+   */
   closeTabs(
     tabIds: readonly string[],
-    preferredActiveId?: string
+    preferredActiveId?: string,
+    opts?: { whenEmpty?: 'draft' | 'welcome' }
   ): {
     closed: TabSession[];
     active: TabSession;
@@ -304,6 +312,12 @@ export class TabManager {
 
     this.tabs = surviving;
     if (this.tabs.length === 0) {
+      if (opts?.whenEmpty === 'welcome') {
+        const welcome = this.buildWelcomeTab();
+        this.tabs = [welcome];
+        this.activeTabId = welcome.id;
+        return { closed, active: welcome, wasLastTab: true };
+      }
       const fallbackDir =
         closed.find(t => t.id === prevActiveId)?.dirPath ??
         closed[closed.length - 1]?.dirPath ??
@@ -324,17 +338,27 @@ export class TabManager {
     return { closed, active: this.getActiveTab(), wasLastTab: false };
   }
 
-  closeTab(tabId: string): {
+  closeTab(tabId: string, opts?: { whenEmpty?: 'draft' | 'welcome' }): {
     closed: TabSession | null;
     active: TabSession;
     wasLastTab: boolean;
   } {
-    const res = this.closeTabs([tabId]);
+    const res = this.closeTabs([tabId], undefined, opts);
     return {
       closed: res.closed[0] ?? null,
       active: res.active,
       wasLastTab: res.wasLastTab
     };
+  }
+
+  /** Move a tab to sit right after `anchorId` (used when a file created from a tab's menu opens elsewhere). */
+  moveTabAfter(tabId: string, anchorId: string): void {
+    if (tabId === anchorId) return;
+    const from = this.tabs.findIndex(t => t.id === tabId);
+    if (from < 0 || !this.tabs.some(t => t.id === anchorId)) return;
+    const [tab] = this.tabs.splice(from, 1);
+    const anchorIdx = this.tabs.findIndex(t => t.id === anchorId);
+    this.tabs.splice(anchorIdx + 1, 0, tab);
   }
 
   hasUnsavedUntitledTabs(): TabSession[] {
@@ -356,6 +380,7 @@ export class TabManager {
           title: t.title,
           format: t.format,
           isSourceMode: t.isSourceMode,
+          ...(t.autoCreated ? { autoCreated: true } : {}),
           ...(keepDraft
             ? {
                 draftContent: t.content,
@@ -401,8 +426,13 @@ export class TabManager {
       isSourceMode: Boolean(entry.isSourceMode),
       isWelcome: false,
       scrollTop: 0,
-      selection: { from: 0, to: 0 }
+      selection: { from: 0, to: 0 },
+      ...(entry.autoCreated ? { autoCreated: true } : {})
     };
+  }
+
+  private buildWelcomeTab(): TabSession {
+    return this.buildTab({ title: '欢迎使用.md', format: 'markdown', rawContent: this.welcomeMd, isWelcome: true });
   }
 
   private buildTab(opts: {

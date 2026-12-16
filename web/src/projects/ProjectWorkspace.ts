@@ -14,6 +14,8 @@ export interface ProjectEntry {
   rootPath: string;
   lastOpenedAt: number;
   pinned: boolean;
+  /** Where ⌘N creates new files, relative to rootPath ('/'-separated). Absent means the root itself. */
+  newFileDir?: string;
 }
 
 export interface ProjectRegistryFile {
@@ -175,7 +177,8 @@ export function sanitizeProjects(raw: unknown): ProjectEntry[] {
       name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : folderBaseName(root),
       rootPath: root,
       lastOpenedAt: typeof r.lastOpenedAt === 'number' ? r.lastOpenedAt : 0,
-      pinned: r.pinned === true
+      pinned: r.pinned === true,
+      ...withNewFileDir(normalizeNewFileDir(r.newFileDir))
     });
   }
   return out;
@@ -269,4 +272,79 @@ export class WorkspaceSessionStore {
   toJSON(): WorkspaceSessionV2 {
     return { version: 2, activeKey: this.data.activeKey, sessions: { ...this.data.sessions } };
   }
+}
+
+// ── Default directory for new files (⌘N) ──
+
+/** `{ newFileDir }` when rel is a real subdirectory, `{}` for the root, so the root never writes the field. */
+function withNewFileDir(rel: string): { newFileDir?: string } {
+  return rel ? { newFileDir: rel } : {};
+}
+
+function withoutNewFileDir(project: ProjectEntry): ProjectEntry {
+  const { newFileDir: _drop, ...rest } = project;
+  return rest;
+}
+
+/**
+ * Canonical relative form of a stored `newFileDir`: segments joined by '/', no '.' or empty segments.
+ * Anything that could leave the root (absolute path, '..', NUL) or is not a string means the root: ''.
+ */
+export function normalizeNewFileDir(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\u0000')) return '';
+  const segs = trimmed.split('/').filter(seg => seg && seg !== '.');
+  if (segs.some(seg => seg === '..')) return '';
+  return segs.join('/');
+}
+
+/** Absolute directory where ⌘N creates files in this project; always inside the root. */
+export function resolveNewFileDir(project: ProjectEntry): string {
+  const root = normalizeRootPath(project.rootPath);
+  const rel = normalizeNewFileDir(project.newFileDir);
+  if (!rel) return root;
+  return root === '/' ? `/${rel}` : `${root}/${rel}`;
+}
+
+/** Set a project's default new-file directory from an absolute path; the root clears it, outside paths are ignored. */
+export function setProjectNewFileDir(projects: ProjectEntry[], id: string, absDir: string): ProjectEntry[] {
+  return projects.map((p) => {
+    if (p.id !== id) return p;
+    const rel = relativeToRoot(p.rootPath, absDir);
+    if (rel === null) return p;
+    const norm = normalizeNewFileDir(rel);
+    return norm ? { ...p, newFileDir: norm } : withoutNewFileDir(p);
+  });
+}
+
+/** Follow a rename of `from` → `to` when it is the default directory or one of its ancestors. Same object when unaffected. */
+export function remapProjectNewFileDir(project: ProjectEntry, from: string, to: string): ProjectEntry {
+  if (!normalizeNewFileDir(project.newFileDir)) return project;
+  const abs = resolveNewFileDir(project);
+  const f = normalizeRootPath(from);
+  if (!isPathInside(f, abs)) return project;
+  const moved = normalizeRootPath(to) + abs.slice(f.length);
+  const rel = relativeToRoot(project.rootPath, moved);
+  const norm = rel === null ? '' : normalizeNewFileDir(rel);
+  return norm ? { ...project, newFileDir: norm } : withoutNewFileDir(project);
+}
+
+/** Drop the setting when the default directory (or an ancestor) was trashed. Same object when unaffected. */
+export function clearProjectNewFileDirUnder(project: ProjectEntry, removedPath: string): ProjectEntry {
+  if (!normalizeNewFileDir(project.newFileDir)) return project;
+  return isPathInside(removedPath, resolveNewFileDir(project)) ? withoutNewFileDir(project) : project;
+}
+
+/**
+ * Tree order with the default new-file directory first among its siblings. When it is nested,
+ * each folder on the way down from the root is lifted too, so the path to it sits at the top.
+ * Everything else keeps its order; same array when nothing moves.
+ */
+export function pinNewFileDirFirst<T extends { path: string; isDir: boolean }>(entries: T[], project: ProjectEntry): T[] {
+  if (!normalizeNewFileDir(project.newFileDir)) return entries;
+  const chain = new Set(ancestorDirsWithin(project.rootPath, resolveNewFileDir(project)));
+  const idx = entries.findIndex(e => e.isDir && chain.has(normalizeRootPath(e.path)));
+  if (idx <= 0) return entries;
+  return [entries[idx], ...entries.slice(0, idx), ...entries.slice(idx + 1)];
 }

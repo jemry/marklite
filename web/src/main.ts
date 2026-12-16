@@ -59,6 +59,7 @@ import {
 } from './editor/AiMarkdownCompat';
 import {
   computeTextStats,
+  defaultExtensionForFormat,
   detectCodeLanguage,
   detectDocFormat,
   formatBadgeMeta,
@@ -88,6 +89,7 @@ import { LineGutter } from './editor/LineGutter';
 import {
   baseName,
   initialContentForNewFile,
+  isUntouchedNewFile,
   timestampFileName,
   uniqueEntryName,
   parentDir,
@@ -104,15 +106,20 @@ import {
   LOOSE_KEY,
   WorkspaceSessionStore,
   ancestorDirsWithin,
+  clearProjectNewFileDirUnder,
+  pinNewFileDirFirst,
   isPathInside,
   emptyWorkspaceSession,
   filterTreeEntries,
   migrateWorkspaceSession,
   planReveal,
   relativeToRoot,
+  remapProjectNewFileDir,
   removeProject,
   renameProject,
+  resolveNewFileDir,
   sanitizeProjects,
+  setProjectNewFileDir,
   sortProjects,
   toRegistryFile,
   togglePinProject,
@@ -124,6 +131,7 @@ import {
   escapeHtml,
   isSafeExternalUrl
 } from './utils/security';
+import { describeDocTimes } from './utils/formatDocTime';
 import {
   createLocalAwareImageExtension,
   extractAndRewriteDraftImages,
@@ -226,6 +234,7 @@ const appEl = document.getElementById('app')!;
 const docDirCrumbEl = document.getElementById('doc-dir-crumb')!;
 const docTitleEl = document.getElementById('doc-title')!;
 const copyPathBtnEl = document.getElementById('btn-copy-path')!;
+const docTimesEl = document.getElementById('doc-times')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const tabsListEl = document.getElementById('ml-tabs-list')!;
 const tabMenuEl = document.getElementById('ml-tab-menu')!;
@@ -773,6 +782,13 @@ async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope
   const candidates = tabManager.getTabsToClose(targetTabId, scope);
   if (candidates.length === 0) return;
 
+  // ⌘N files the user never wrote into: closed without saving, then trashed (disk content re-checked first)
+  const blankNewFiles: TabSession[] = [];
+  for (const t of candidates) {
+    if (isDiscardableNewFile(t) && (await isBlankOnDisk(t.filePath!))) blankNewFiles.push(t);
+  }
+  const blankIds = new Set(blankNewFiles.map(t => t.id));
+
   const unsavedDrafts = candidates.filter(t => t.isDirty && !t.filePath && !t.isWelcome);
   if (unsavedDrafts.length === 1) {
     const shouldDiscard = window.confirm(`标签「${unsavedDrafts[0].title}」尚未保存，确定放弃更改并关闭吗？`);
@@ -785,6 +801,7 @@ async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope
   }
 
   for (const t of candidates) {
+    if (blankIds.has(t.id)) continue;
     if (t.isDirty && t.filePath) {
       if (t.format === 'json' && !validateJsonContent(t.content).valid) {
         const discardInvalid = window.confirm(`JSON 标签「${t.title}」存在语法错误无法自动保存，确定放弃未保存修改并关闭吗？`);
@@ -802,7 +819,8 @@ async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope
   const preferredActiveId = scope === 'self' || scope === 'all' ? undefined : targetTabId;
   const { active, wasLastTab } = tabManager.closeTabs(
     candidates.map(t => t.id),
-    preferredActiveId
+    preferredActiveId,
+    { whenEmpty: activeProject() ? 'welcome' : 'draft' }
   );
 
   if (wasLastTab || active.id !== prevActiveId) {
@@ -811,6 +829,7 @@ async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope
     renderTabBar();
   }
   scheduleSessionPersist();
+  if (blankNewFiles.length) await trashBlankNewFiles(blankNewFiles);
 }
 
 async function requestCloseTab(tabId: string) {
@@ -823,6 +842,52 @@ function syncFrontmatterUI(tab: TabSession) {
     tab.isWelcome = false;
     markTabDirty(tab, true);
   });
+}
+
+/** Close a tab; in a project the last tab gives way to the welcome page, never to a session-only draft. */
+function closeTabInManager(tabId: string) {
+  tabManager.closeTab(tabId, { whenEmpty: activeProject() ? 'welcome' : 'draft' });
+}
+
+/** The file on disk is blank too: guards against trashing text another program wrote into it. Unreadable → keep it. */
+async function isBlankOnDisk(path: string): Promise<boolean> {
+  try {
+    const res = await invokeNative<{ content: string }>('readFile', { path });
+    return isUntouchedNewFile(baseName(path), res.content ?? '');
+  } catch {
+    return false;
+  }
+}
+
+/** A file ⌘N created in a project that still holds nothing the user wrote (no body, frontmatter or annotations). */
+function isDiscardableNewFile(tab: TabSession): boolean {
+  return Boolean(
+    tab.autoCreated &&
+    tab.filePath &&
+    !tab.frontmatter?.trim() &&
+    !tab.annotations.length &&
+    isUntouchedNewFile(baseName(tab.filePath), tab.content)
+  );
+}
+
+/** Move blank ⌘N files (already closed) to the system Trash (recoverable); one toast for the lot. */
+async function trashBlankNewFiles(tabs: readonly TabSession[]) {
+  const trashed: string[] = [];
+  for (const tab of tabs) {
+    const path = tab.filePath!;
+    const owner = [activeProject(), ...projects].find(p => p && isPathInside(p.rootPath, path)) ?? null;
+    const plan = owner ? planTrash(owner.rootPath, path) : null;
+    if (!owner || !plan?.ok) continue;
+    try {
+      await invokeNative('trashPath', { root: owner.rootPath, path: plan.path });
+      trashed.push(baseName(path));
+    } catch (e) {
+      showToast(errorText(e));
+    }
+  }
+  if (trashed.length === 0) return;
+  await refreshFileTree().catch(() => {});
+  showToast(trashed.length === 1 ? `空白文件 ${trashed[0]} 已移到废纸篓` : `${trashed.length} 个空白文件已移到废纸篓`);
 }
 
 function clearAutoSaveTimer(tabId: string) {
@@ -1217,6 +1282,35 @@ function updatePathBreadcrumb(tab: TabSession) {
     docDirCrumbEl.classList.add('hidden');
     copyPathBtnEl.classList.add('hidden');
   }
+  renderDocTimes(tab);
+}
+
+/** Title-bar creation / modification time of the active file; looked up lazily the first time a tab is shown. */
+function renderDocTimes(tab: TabSession) {
+  const enabled = config.showDocTimes !== false && Boolean(tab.filePath);
+  const info = enabled ? describeDocTimes(tab, new Date()) : null;
+  docTimesEl.classList.toggle('hidden', !info);
+  docTimesEl.textContent = info?.text ?? '';
+  docTimesEl.title = info?.title ?? '';
+  if (enabled && tab.createdAt === undefined && tab.modifiedAt === undefined) void refreshDocTimes(tab);
+}
+
+/** Re-read a tab's file times from disk (open, external change); a failed lookup just hides them. */
+async function refreshDocTimes(tab: TabSession) {
+  const path = tab.filePath;
+  if (!path) return;
+  // Mark as looked up so an unreadable file is not stat'ed again on every render
+  tab.createdAt ??= null;
+  tab.modifiedAt ??= null;
+  try {
+    const t = await invokeNative<{ createdAt?: number; modifiedAt?: number }>('statPath', { path });
+    if (tab.filePath !== path) return; // renamed or re-targeted meanwhile
+    tab.createdAt = t?.createdAt ?? null;
+    tab.modifiedAt = t?.modifiedAt ?? null;
+  } catch {
+    return;
+  }
+  if (tabManager.getActiveTab().id === tab.id) renderDocTimes(tab);
 }
 
 // ── File Operations (Multi-Tab Aware) ──
@@ -1346,7 +1440,13 @@ async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> 
     diskContent = tab.content;
   }
 
-  await invokeNative('writeFile', { path: targetPath, content: diskContent });
+  const written = await invokeNative<{ createdAt?: number; modifiedAt?: number }>('writeFile', { path: targetPath, content: diskContent });
+  if (typeof written?.modifiedAt === 'number') {
+    tab.createdAt = written.createdAt ?? null;
+    tab.modifiedAt = written.modifiedAt;
+  } else {
+    tab.createdAt = tab.modifiedAt = undefined; // unknown: looked up again on next render
+  }
 
   if (!useInlineAnn) {
     await invokeNative('saveSidecarAnnotations', {
@@ -1359,6 +1459,7 @@ async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> 
   tab.isWelcome = false;
   if (tab.id === tabManager.getActiveTab().id) {
     dirtyDotEl.classList.remove('dirty');
+    renderDocTimes(tab);
   }
   renderTabBar();
   scheduleSessionPersist();
@@ -1466,8 +1567,12 @@ function buildTreeEditRow(depth: number, edit: TreeEdit, icon: string): HTMLDivE
 }
 
 async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]> {
-  const entries = await loadTreeChildren(dir);
+  const proj = activeProject();
+  const listed = await loadTreeChildren(dir);
+  // The default new-file folder (and the folders leading to it) sit at the top of their level
+  const entries = proj ? pinNewFileDirFirst(listed, proj) : listed;
   const activePath = tabManager.getActiveTab().filePath;
+  const newFileDir = proj?.newFileDir ? resolveNewFileDir(proj) : null;
   // Load expanded sibling directories in parallel, then assemble in display order
   const childRows = new Map<string, Promise<HTMLElement[]>>();
   entries.forEach(e => {
@@ -1496,6 +1601,13 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
         toggleTreeDir(e.path);
       });
       row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: true, isRoot: false }));
+      if (e.path === newFileDir) {
+        row.append(Object.assign(document.createElement('span'), {
+          className: 'ml-tree-badge',
+          textContent: '📥',
+          title: '新建文件默认目录（⌘N 新建的文件放在这里）'
+        }));
+      }
       rows.push(row);
       if (open) rows.push(...(await childRows.get(e.path)!));
     } else {
@@ -1588,7 +1700,8 @@ async function refreshFileTree(focusDir?: string | null, opts?: { keepCache?: bo
 // ── Project Tree File Operations (P1) ──
 const treeMenuEl = document.getElementById('ml-tree-menu')!;
 const treeNewBtn = document.getElementById('btn-tree-new')!;
-type TreeMenuTarget = { path: string; isDir: boolean; isRoot: boolean };
+/** `createOnly`: the toolbar "＋" menu, which offers creation only (no rename / trash / default-dir items). */
+type TreeMenuTarget = { path: string; isDir: boolean; isRoot: boolean; createOnly?: boolean };
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -1617,11 +1730,27 @@ function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
     items.push(btn);
   };
   const divider = () => items.push(Object.assign(document.createElement('div'), { className: 'ml-ctx-div' }));
+  const note = (label: string) => {
+    const btn = document.createElement('button');
+    btn.className = 'ml-ctx-item is-note';
+    btn.textContent = label;
+    btn.disabled = true;
+    items.push(btn);
+  };
 
   if (proj) {
     if (target.isDir) {
       add('📝 新建文件', () => void beginTreeCreate(target.path, 'file'));
       add('📁 新建文件夹', () => void beginTreeCreate(target.path, 'dir'));
+      if (!target.createOnly) {
+        const defaultDir = resolveNewFileDir(proj);
+        if (!target.isRoot) {
+          if (target.path === defaultDir) note('✓ 新建文件默认目录');
+          else add('📥 设为新建文件默认目录', () => void setNewFileDirTo(target.path));
+        } else if (defaultDir !== proj.rootPath) {
+          add('↩ 恢复为根目录新建', () => void setNewFileDirTo(proj.rootPath));
+        }
+      }
     }
     if (!target.isRoot) {
       add('✎ 重命名', () => beginTreeRename(target.path, target.isDir));
@@ -1639,6 +1768,17 @@ function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
   treeMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
   treeMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
   syncPopOpenClass();
+}
+
+/** Make `dir` (absolute, inside the active project) where ⌘N creates files; the root resets the setting. */
+async function setNewFileDirTo(dir: string) {
+  const proj = activeProject();
+  if (!proj) return;
+  projects = setProjectNewFileDir(projects, proj.id, dir);
+  await saveProjectRegistry();
+  await refreshFileTree(null, { keepCache: true }).catch(() => {});
+  const rel = relativeToRoot(proj.rootPath, dir);
+  showToast(rel ? `⌘N 新建的文件将放在「${rel}」` : '⌘N 新建的文件将放在项目根目录');
 }
 
 function openTreeMenu(e: MouseEvent, target: TreeMenuTarget) {
@@ -1743,7 +1883,14 @@ async function renameTreeEntry(path: string, isDir: boolean, rawName: string): P
   for (const t of tabManager.getTabs()) {
     if (t.filePath && isPathInside(path, t.filePath)) {
       const np = remapPath(t.filePath, path, plan.path);
-      tabManager.updateTab(t.id, { filePath: np, dirPath: parentDir(np), title: baseName(np) });
+      // Naming an auto-created file means the user wants to keep it: never trash it as blank later
+      const renamedSelf = t.filePath === path;
+      tabManager.updateTab(t.id, {
+        filePath: np,
+        dirPath: parentDir(np),
+        title: baseName(np),
+        ...(renamedSelf ? { autoCreated: false } : {})
+      });
       if (t.id === active.id) activeAffected = true;
     } else if (t.dirPath && isPathInside(path, t.dirPath)) {
       t.dirPath = remapPath(t.dirPath, path, plan.path);
@@ -1757,6 +1904,11 @@ async function renameTreeEntry(path: string, isDir: boolean, rawName: string): P
   if (treeSelectedDir) treeSelectedDir = remapPath(treeSelectedDir, path, plan.path);
   if (currentDirPath) currentDirPath = remapPath(currentDirPath, path, plan.path);
   historyCache.clear(); // history files were migrated natively under the new path keys
+  const remappedProjects = projects.map(p => remapProjectNewFileDir(p, path, plan.path));
+  if (remappedProjects.some((p, i) => p !== projects[i])) {
+    projects = remappedProjects;
+    await saveProjectRegistry();
+  }
 
   pendingTreeEdit = null;
   if (activeAffected) mountActiveTabIntoEditors();
@@ -1788,13 +1940,19 @@ async function trashTreeEntry(path: string, isDir: boolean) {
   if (treeSelectedDir && isPathInside(path, treeSelectedDir)) treeSelectedDir = null;
   for (const t of affected) {
     clearAutoSaveTimer(t.id);
-    tabManager.closeTab(t.id);
+    closeTabInManager(t.id);
   }
   expandedDirs = new Set([...expandedDirs].filter(d => !isPathInside(path, d)));
+  const clearedProjects = projects.map(p => clearProjectNewFileDirUnder(p, path));
+  const defaultDirCleared = clearedProjects.some((p, i) => p !== projects[i]);
+  if (defaultDirCleared) {
+    projects = clearedProjects;
+    await saveProjectRegistry();
+  }
   mountActiveTabIntoEditors();
   await refreshFileTree().catch(() => {});
   scheduleSessionPersist();
-  showToast(`已将 ${baseName(path)} 移到废纸篓`);
+  showToast(`已将 ${baseName(path)} 移到废纸篓${defaultDirCleared ? '；⌘N 新建的文件改回项目根目录' : ''}`);
 }
 
 document.getElementById('files-list')!.addEventListener('contextmenu', (e) => {
@@ -1809,7 +1967,7 @@ treeNewBtn.addEventListener('click', (e) => {
   // The toolbar menu only creates, so it never offers rename / trash for that folder.
   const dir = resolveCreateDir(proj.rootPath, treeSelectedDir, tabManager.getActiveTab().filePath ?? null);
   const rect = treeNewBtn.getBoundingClientRect();
-  showTreeMenuAt(rect.left, rect.bottom + 4, { path: dir, isDir: true, isRoot: true });
+  showTreeMenuAt(rect.left, rect.bottom + 4, { path: dir, isDir: true, isRoot: true, createOnly: true });
 });
 
 // ── Reveal the open file in the tree (⌘⇧J / "定位") ──
@@ -2389,6 +2547,7 @@ function applyConfigToUI() {
   updateAnnotationStorageBadge(tabManager.getActiveTab());
   applyWordWrapUI();
   appEl.classList.toggle('hide-code-lines', config.codeBlockLineNumbers === false);
+  renderDocTimes(tabManager.getActiveTab());
 
   // Sync Copilot model selector safely
   const sel = document.getElementById('copilot-model-select') as HTMLSelectElement;
@@ -2783,7 +2942,81 @@ document.getElementById('sb-ann-mode')!.addEventListener('click', () => {
 });
 
 // ── New Tab & File Toolbar Actions ──
+// Serialises ⌘N inside a project: two quick presses in the same minute must not race for one timestamp name
+let newProjectFileChain: Promise<void> = Promise.resolve();
+
+/**
+ * ⌘N / ＋: inside a project, create a real file in the project's default directory (so auto-save covers it
+ * from the first keystroke and nothing depends on session.json); in loose mode, an untitled draft as before.
+ */
 function createNewDocumentTab(format: DocFormat = 'markdown', insertAfterTabId?: string) {
+  const proj = activeProject();
+  if (!proj) {
+    createDraftTab(format, insertAfterTabId);
+    return;
+  }
+  newProjectFileChain = newProjectFileChain.then(() => createProjectFile(proj, format, insertAfterTabId)).catch(() => {});
+}
+
+/** Create every missing folder from the project root down to `dir` (each create is checked against the root natively). */
+async function ensureProjectDir(root: string, dir: string): Promise<void> {
+  for (const d of ancestorDirsWithin(root, dir)) {
+    const parent = parentDir(d);
+    const name = baseName(d);
+    const listing = await invokeNative<FileEntry[]>('listDir', { path: parent });
+    // APFS is case-insensitive by default: "Inbox" already satisfies "inbox"
+    if ((Array.isArray(listing) ? listing : []).some(e => e.isDir && e.name.toLowerCase() === name.toLowerCase())) continue;
+    const plan = planCreate(root, parent, name, 'dir');
+    if (!plan.ok) throw new Error(plan.error);
+    await invokeNative('createEntry', { root, path: plan.path, kind: 'dir', content: '' });
+    treeChildrenCache.delete(parent);
+  }
+}
+
+async function createProjectFile(proj: ProjectEntry, format: DocFormat, insertAfterTabId?: string) {
+  const root = proj.rootPath;
+  let dir = resolveNewFileDir(proj);
+  if (dir !== root) {
+    try {
+      await ensureProjectDir(root, dir);
+    } catch (e) {
+      showToast(`默认目录「${relativeToRoot(root, dir)}」不可用，改在项目根目录新建（${errorText(e)}）`);
+      dir = root;
+    }
+  }
+
+  const ext = defaultExtensionForFormat(format);
+  const listing = await invokeNative<FileEntry[]>('listDir', { path: dir }).catch(() => [] as FileEntry[]);
+  const name = uniqueEntryName(timestampFileName(new Date(), ext), (Array.isArray(listing) ? listing : []).map(e => e.name), 'file');
+  const plan = planCreate(root, dir, name, 'file');
+  try {
+    if (!plan.ok) throw new Error(plan.error);
+    await invokeNative('createEntry', { root, path: plan.path, kind: 'file', content: initialContentForNewFile(plan.name) });
+  } catch (e) {
+    // Never leave the user without somewhere to write
+    showToast(`新建文件失败，已改为未命名草稿（${errorText(e)}）`);
+    createDraftTab(format, insertAfterTabId);
+    return;
+  }
+  treeChildrenCache.delete(dir);
+  // The user switched project while the file was being created: it stays on disk, just don't open it here
+  if (activeProject()?.id !== proj.id) return;
+  if (!(await openFileAtPath(plan.path))) return;
+  const tab = tabManager.findTabByPath(plan.path);
+  if (tab) {
+    tabManager.updateTab(tab.id, { autoCreated: true });
+    // "在右侧新建标签": keep the new file next to the tab the menu was opened on
+    if (insertAfterTabId) {
+      tabManager.moveTabAfter(tab.id, insertAfterTabId);
+      renderTabBar();
+    }
+  }
+  scheduleSessionPersist();
+  if (format === 'markdown' && !tabManager.getActiveTab().isSourceMode) editor.commands.focus('end');
+  showToast(`已新建 ${relativeToRoot(root, plan.path) ?? plan.name}`);
+}
+
+function createDraftTab(format: DocFormat = 'markdown', insertAfterTabId?: string) {
   captureActiveTabSnapshot();
   const prev = tabManager.getActiveTab();
   if (prev.isDirty && prev.filePath) {
@@ -4245,7 +4478,11 @@ async function restoreTabsFromEntries(entries: PersistedTabEntry[]): Promise<Tab
           annotationStorage: useInline ? 'inline_comment' : 'sidecar',
           sidecarItems
         });
-        restoredTabs.push({ ...opened.tab, isSourceMode: Boolean(entry.isSourceMode) });
+        restoredTabs.push({
+          ...opened.tab,
+          isSourceMode: Boolean(entry.isSourceMode),
+          ...(entry.autoCreated ? { autoCreated: true } : {})
+        });
       } catch {
         // File was deleted or moved outside MarkLite: skip silently unless draftContent exists
         if (entry.draftContent !== undefined) {
@@ -4775,7 +5012,11 @@ onNativeEvent('fsChanged', (payload) => {
   if (fsChangeTimer) window.clearTimeout(fsChangeTimer);
   fsChangeTimer = window.setTimeout(() => {
     fsChangeTimer = null;
-    if (!isSwitchingProject && activeProject()?.id === proj.id) void refreshFileTree().catch(() => {});
+    if (isSwitchingProject || activeProject()?.id !== proj.id) return;
+    void refreshFileTree().catch(() => {});
+    // Another program may have edited the open file: its modification time follows
+    const active = tabManager.getActiveTab();
+    if (active.filePath && config.showDocTimes !== false) void refreshDocTimes(active);
   }, 250);
 });
 
