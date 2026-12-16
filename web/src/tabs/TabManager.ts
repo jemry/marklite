@@ -45,6 +45,8 @@ export interface PersistedTabEntry {
   autoCreated?: boolean;
 }
 
+export type TabCloseScope = 'self' | 'others' | 'right' | 'left' | 'all';
+
 export interface PersistedSession {
   version: 1;
   activeIndex: number;
@@ -92,6 +94,7 @@ export class TabManager {
     title?: string;
     rawContent?: string;
     dirPath?: string | null;
+    insertAfterTabId?: string;
   }): TabSession {
     const format: DocFormat = opts?.format && opts.format !== 'unsupported' ? opts.format : 'markdown';
     const ext = defaultExtensionForFormat(format);
@@ -117,7 +120,14 @@ export class TabManager {
       dirPath: opts?.dirPath !== undefined ? opts.dirPath : fallbackDir,
       isWelcome: false
     });
-    this.tabs.push(tab);
+    const afterIdx = opts?.insertAfterTabId
+      ? this.tabs.findIndex(t => t.id === opts.insertAfterTabId)
+      : -1;
+    if (afterIdx >= 0) {
+      this.tabs.splice(afterIdx + 1, 0, tab);
+    } else {
+      this.tabs.push(tab);
+    }
     this.activeTabId = tab.id;
     return tab;
   }
@@ -246,21 +256,61 @@ export class TabManager {
     return target;
   }
 
+  getTabsToClose(targetTabId: string, scope: TabCloseScope): TabSession[] {
+    if (scope === 'all') return [...this.tabs];
+    const idx = this.tabs.findIndex(t => t.id === targetTabId);
+    if (idx < 0) return [];
+    switch (scope) {
+      case 'self':
+        return [this.tabs[idx]];
+      case 'others':
+        return this.tabs.filter(t => t.id !== targetTabId);
+      case 'right':
+        return this.tabs.slice(idx + 1);
+      case 'left':
+        return this.tabs.slice(0, idx);
+    }
+  }
+
   /**
    * `whenEmpty` decides what replaces the last tab: an untitled draft (loose mode), or the welcome page
    * (project mode, where every new document must go through ⌘N and land on disk).
    */
-  closeTab(tabId: string, opts?: { whenEmpty?: 'draft' | 'welcome' }): {
-    closed: TabSession | null;
+  closeTabs(
+    tabIds: readonly string[],
+    preferredActiveId?: string,
+    opts?: { whenEmpty?: 'draft' | 'welcome' }
+  ): {
+    closed: TabSession[];
     active: TabSession;
     wasLastTab: boolean;
   } {
-    const idx = this.tabs.findIndex(t => t.id === tabId);
-    if (idx < 0) {
-      return { closed: null, active: this.getActiveTab(), wasLastTab: false };
+    if (tabIds.length === 0) {
+      return { closed: [], active: this.getActiveTab(), wasLastTab: false };
+    }
+    const closeSet = new Set(tabIds);
+    const prevActiveId = this.activeTabId;
+    const prevActiveIdx = this.tabs.findIndex(t => t.id === prevActiveId);
+    let survivingBeforePrevActive = 0;
+    const closed: TabSession[] = [];
+    const surviving: TabSession[] = [];
+
+    this.tabs.forEach((t, i) => {
+      if (closeSet.has(t.id)) {
+        closed.push(t);
+      } else {
+        surviving.push(t);
+        if (prevActiveIdx >= 0 && i < prevActiveIdx) {
+          survivingBeforePrevActive++;
+        }
+      }
+    });
+
+    if (closed.length === 0) {
+      return { closed: [], active: this.getActiveTab(), wasLastTab: false };
     }
 
-    const [closed] = this.tabs.splice(idx, 1);
+    this.tabs = surviving;
     if (this.tabs.length === 0) {
       if (opts?.whenEmpty === 'welcome') {
         const welcome = this.buildWelcomeTab();
@@ -268,15 +318,47 @@ export class TabManager {
         this.activeTabId = welcome.id;
         return { closed, active: welcome, wasLastTab: true };
       }
-      const fresh = this.createNewTab({ format: 'markdown', dirPath: closed.dirPath });
+      const fallbackDir =
+        closed.find(t => t.id === prevActiveId)?.dirPath ??
+        closed[closed.length - 1]?.dirPath ??
+        null;
+      const fresh = this.createNewTab({ format: 'markdown', dirPath: fallbackDir });
       return { closed, active: fresh, wasLastTab: true };
     }
 
-    if (this.activeTabId === tabId) {
-      const fallbackIdx = Math.min(idx, this.tabs.length - 1);
-      this.activeTabId = this.tabs[fallbackIdx].id;
+    if (!this.tabs.some(t => t.id === this.activeTabId)) {
+      if (preferredActiveId && this.tabs.some(t => t.id === preferredActiveId)) {
+        this.activeTabId = preferredActiveId;
+      } else {
+        const fallbackIdx = Math.min(survivingBeforePrevActive, this.tabs.length - 1);
+        this.activeTabId = this.tabs[fallbackIdx].id;
+      }
     }
+
     return { closed, active: this.getActiveTab(), wasLastTab: false };
+  }
+
+  closeTab(tabId: string, opts?: { whenEmpty?: 'draft' | 'welcome' }): {
+    closed: TabSession | null;
+    active: TabSession;
+    wasLastTab: boolean;
+  } {
+    const res = this.closeTabs([tabId], undefined, opts);
+    return {
+      closed: res.closed[0] ?? null,
+      active: res.active,
+      wasLastTab: res.wasLastTab
+    };
+  }
+
+  /** Move a tab to sit right after `anchorId` (used when a file created from a tab's menu opens elsewhere). */
+  moveTabAfter(tabId: string, anchorId: string): void {
+    if (tabId === anchorId) return;
+    const from = this.tabs.findIndex(t => t.id === tabId);
+    if (from < 0 || !this.tabs.some(t => t.id === anchorId)) return;
+    const [tab] = this.tabs.splice(from, 1);
+    const anchorIdx = this.tabs.findIndex(t => t.id === anchorId);
+    this.tabs.splice(anchorIdx + 1, 0, tab);
   }
 
   hasUnsavedUntitledTabs(): TabSession[] {

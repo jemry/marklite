@@ -686,6 +686,21 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["ok": true])
 
+        case "getAppVersion":
+            resolve(id: id, ok: true, data: ["version": UpdateChecker.currentVersion])
+
+        case "checkForUpdates":
+            UpdateChecker.checkLatestRelease { [weak self] result in
+                Task { @MainActor [weak self] in
+                    switch result {
+                    case .success(let info):
+                        self?.resolve(id: id, ok: true, data: info.toDictionary())
+                    case .failure(let err):
+                        self?.resolve(id: id, ok: false, data: err.localizedDescription)
+                    }
+                }
+            }
+
         default:
             resolve(id: id, ok: false, data: "Unknown action: \(action)")
         }

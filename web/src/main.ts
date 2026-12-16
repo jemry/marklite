@@ -28,6 +28,14 @@ import {
   type FileEntry
 } from './bridge';
 import {
+  formatReleaseDate,
+  formatReleaseNotesHtml,
+  normalizeVersion,
+  pickUpdateDownloadUrl,
+  shouldPromptUpdate,
+  type UpdateReleaseInfo
+} from './update/UpdateChecker';
+import {
   AnnotationMark,
   buildRevisePrompt,
   clearAnnotationsInSelection,
@@ -73,6 +81,7 @@ import {
 import {
   TabManager,
   type PersistedTabEntry,
+  type TabCloseScope,
   type TabSession
 } from './tabs/TabManager';
 import { TextSelection } from '@tiptap/pm/state';
@@ -228,6 +237,7 @@ const copyPathBtnEl = document.getElementById('btn-copy-path')!;
 const docTimesEl = document.getElementById('doc-times')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const tabsListEl = document.getElementById('ml-tabs-list')!;
+const tabMenuEl = document.getElementById('ml-tab-menu')!;
 const newTabPopEl = document.getElementById('ml-new-tab-pop')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
@@ -273,6 +283,13 @@ const diffReplaceBtn = document.getElementById('btn-diff-replace')!;
 const diffInsertBtn = document.getElementById('btn-diff-insert')!;
 const settingsModalEl = document.getElementById('ml-settings-modal')!;
 const settingsBodyEl = document.getElementById('settings-body')!;
+const updateModalEl = document.getElementById('ml-update-modal')!;
+const updateTitleEl = document.getElementById('update-modal-title')!;
+const updateSubEl = document.getElementById('update-modal-sub')!;
+const updateNotesEl = document.getElementById('update-modal-notes')!;
+let appVersion = '';
+let pendingUpdateRelease: UpdateReleaseInfo | null = null;
+let isCheckingUpdates = false;
 const exportPopEl = document.getElementById('ml-export-pop')!;
 const toastEl = document.getElementById('ml-toast')!;
 const btnSourceEl = document.getElementById('btn-source') as HTMLButtonElement;
@@ -553,6 +570,8 @@ function updateAnnotationStorageBadge(tab: TabSession) {
   }
 }
 
+let tabMenuTargetId: string | null = null;
+
 function renderTabBar() {
   const tabs = tabManager.getTabs();
   const active = tabManager.getActiveTab();
@@ -561,7 +580,7 @@ function renderTabBar() {
   tabs.forEach((t, idx) => {
     const meta = formatBadgeMeta(t.format, t.filePath || t.title);
     const btn = document.createElement('div');
-    btn.className = `ml-tab-item ${t.id === active.id ? 'active' : ''}`;
+    btn.className = `ml-tab-item${t.id === active.id ? ' active' : ''}${t.id === tabMenuTargetId ? ' ctx-target' : ''}`;
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', t.id === active.id ? 'true' : 'false');
     btn.dataset.tabId = t.id;
@@ -610,11 +629,140 @@ function renderTabBar() {
       switchToTab(t.id);
     });
 
+    btn.addEventListener('contextmenu', (e) => openTabMenu(e, t.id));
+
     tabsListEl.appendChild(btn);
   });
 
   document.getElementById('sb-tabs-count')!.textContent = `${tabs.length} 个标签`;
 }
+
+function closeTabMenu() {
+  if (tabMenuEl.classList.contains('hidden') && !tabMenuTargetId) return;
+  tabMenuEl.classList.add('hidden');
+  tabMenuTargetId = null;
+  tabsListEl.querySelectorAll('.ml-tab-item.ctx-target').forEach(el => el.classList.remove('ctx-target'));
+  syncPopOpenClass();
+}
+
+function showTabMenuAt(x: number, y: number, tabId: string) {
+  const tabs = tabManager.getTabs();
+  const idx = tabs.findIndex(t => t.id === tabId);
+  if (idx < 0) return;
+  const target = tabs[idx];
+  const active = tabManager.getActiveTab();
+
+  ctxMenuEl.classList.add('hidden');
+  treeMenuEl.classList.add('hidden');
+  newTabPopEl.classList.add('hidden');
+  projectPopEl.classList.add('hidden');
+  exportPopEl.classList.add('hidden');
+
+  tabMenuTargetId = tabId;
+  tabsListEl.querySelectorAll<HTMLElement>('.ml-tab-item').forEach((el) => {
+    el.classList.toggle('ctx-target', el.dataset.tabId === tabId);
+  });
+
+  const items: HTMLElement[] = [];
+  const add = (
+    label: string,
+    run: () => void,
+    opts?: { kbd?: string; disabled?: boolean; defer?: boolean; actionId?: string }
+  ) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ml-ctx-item';
+    if (opts?.actionId) btn.dataset.tabAction = opts.actionId;
+    if (opts?.disabled) btn.disabled = true;
+
+    const span = document.createElement('span');
+    span.textContent = label;
+    btn.appendChild(span);
+
+    if (opts?.kbd) {
+      const kbd = document.createElement('kbd');
+      kbd.textContent = opts.kbd;
+      btn.appendChild(kbd);
+    }
+
+    if (!opts?.disabled) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeTabMenu();
+        if (opts?.defer) {
+          window.requestAnimationFrame(() => window.setTimeout(run, 0));
+        } else {
+          run();
+        }
+      });
+    }
+    items.push(btn);
+  };
+  const divider = () => items.push(Object.assign(document.createElement('div'), { className: 'ml-ctx-div' }));
+
+  const hasOthers = tabs.length > 1;
+  const hasRight = idx < tabs.length - 1;
+  const hasLeft = idx > 0;
+  const canCloseAll = tabs.length > 1 || Boolean(target.filePath) || target.isDirty;
+
+  add('关闭当前标签', () => void requestCloseTabsByScope(target.id, 'self'), {
+    kbd: target.id === active.id ? '⌘W' : undefined,
+    defer: true,
+    actionId: 'close-self'
+  });
+  add('关闭其他标签', () => void requestCloseTabsByScope(target.id, 'others'), {
+    disabled: !hasOthers,
+    defer: true,
+    actionId: 'close-others'
+  });
+  add('关闭右侧标签', () => void requestCloseTabsByScope(target.id, 'right'), {
+    disabled: !hasRight,
+    defer: true,
+    actionId: 'close-right'
+  });
+  add('关闭左侧标签', () => void requestCloseTabsByScope(target.id, 'left'), {
+    disabled: !hasLeft,
+    defer: true,
+    actionId: 'close-left'
+  });
+  add('关闭全部标签', () => void requestCloseTabsByScope(target.id, 'all'), {
+    disabled: !canCloseAll,
+    defer: true,
+    actionId: 'close-all'
+  });
+
+  divider();
+  add('在右侧新建标签', () => createNewDocumentTab('markdown', target.id), {
+    actionId: 'new-right'
+  });
+
+  if (target.filePath) {
+    const filePath = target.filePath;
+    divider();
+    add('在 Finder 中显示', () => void invokeNative('revealInFinder', { path: filePath }).catch(() => {}), {
+      actionId: 'reveal-finder'
+    });
+    add('复制路径', () => void copyTextWithFeedback(filePath, '已复制路径'), {
+      actionId: 'copy-path'
+    });
+  }
+
+  tabMenuEl.replaceChildren(...items);
+  tabMenuEl.classList.remove('hidden');
+  const w = tabMenuEl.offsetWidth || 190;
+  const h = tabMenuEl.offsetHeight || 210;
+  tabMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  tabMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  syncPopOpenClass();
+}
+
+function openTabMenu(e: MouseEvent, tabId: string) {
+  e.preventDefault();
+  e.stopPropagation();
+  showTabMenuAt(e.clientX, e.clientY, tabId);
+}
+
+tabMenuEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function switchToTab(tabId: string) {
   const current = tabManager.getActiveTab();
@@ -629,32 +777,71 @@ function switchToTab(tabId: string) {
   scheduleSessionPersist();
 }
 
-async function requestCloseTab(tabId: string) {
-  if (tabId === tabManager.getActiveTab().id) {
-    captureActiveTabSnapshot();
-  }
-  const target = tabManager.getTabById(tabId);
-  if (!target) return;
+async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope) {
+  captureActiveTabSnapshot();
+  const candidates = tabManager.getTabsToClose(targetTabId, scope);
+  if (candidates.length === 0) return;
 
-  if (isDiscardableNewFile(target) && (await isBlankOnDisk(target.filePath!))) {
-    await discardUntouchedNewFile(target);
-    return;
+  // ⌘N files the user never wrote into: closed without saving, then trashed (disk content re-checked first)
+  const blankNewFiles: TabSession[] = [];
+  for (const t of candidates) {
+    if (isDiscardableNewFile(t) && (await isBlankOnDisk(t.filePath!))) blankNewFiles.push(t);
+  }
+  const blankIds = new Set(blankNewFiles.map(t => t.id));
+
+  const unsavedDrafts = candidates.filter(t => t.isDirty && !t.filePath && !t.isWelcome);
+  if (unsavedDrafts.length === 1) {
+    const shouldDiscard = window.confirm(`标签「${unsavedDrafts[0].title}」尚未保存，确定放弃更改并关闭吗？`);
+    if (!shouldDiscard) return;
+  } else if (unsavedDrafts.length > 1) {
+    const names = unsavedDrafts.slice(0, 3).map(t => `「${t.title}」`).join('、');
+    const suffix = unsavedDrafts.length > 3 ? ` 等 ${unsavedDrafts.length} 个标签` : '';
+    const shouldDiscard = window.confirm(`标签 ${names}${suffix} 尚未保存，确定放弃更改并关闭吗？`);
+    if (!shouldDiscard) return;
   }
 
-  if (target.isDirty) {
-    if (target.filePath) {
-      // Disk-backed file: flush cleanly unless JSON is currently mid-edit invalid and user prefers discard
-      await saveTabToDisk(target, true);
-    } else if (!target.isWelcome) {
-      const shouldDiscard = window.confirm(`标签「${target.title}」尚未保存，确定放弃更改并关闭吗？`);
-      if (!shouldDiscard) return;
+  for (const t of candidates) {
+    if (blankIds.has(t.id)) continue;
+    if (t.isDirty && t.filePath) {
+      if (t.format === 'json' && !validateJsonContent(t.content).valid) {
+        const discardInvalid = window.confirm(`JSON 标签「${t.title}」存在语法错误无法自动保存，确定放弃未保存修改并关闭吗？`);
+        if (!discardInvalid) return;
+      } else {
+        await saveTabToDisk(t, true);
+      }
     }
   }
 
-  clearAutoSaveTimer(target.id);
-  closeTabInManager(tabId);
-  mountActiveTabIntoEditors();
+  const prevActiveId = tabManager.getActiveTab().id;
+  for (const t of candidates) {
+    clearAutoSaveTimer(t.id);
+  }
+  const preferredActiveId = scope === 'self' || scope === 'all' ? undefined : targetTabId;
+  const { active, wasLastTab } = tabManager.closeTabs(
+    candidates.map(t => t.id),
+    preferredActiveId,
+    { whenEmpty: activeProject() ? 'welcome' : 'draft' }
+  );
+
+  if (wasLastTab || active.id !== prevActiveId) {
+    mountActiveTabIntoEditors();
+  } else {
+    renderTabBar();
+  }
   scheduleSessionPersist();
+  if (blankNewFiles.length) await trashBlankNewFiles(blankNewFiles);
+}
+
+async function requestCloseTab(tabId: string) {
+  await requestCloseTabsByScope(tabId, 'self');
+}
+
+function syncFrontmatterUI(tab: TabSession) {
+  renderFrontmatterCard(frontmatterHost, tab.frontmatter, (nextFm) => {
+    tab.frontmatter = nextFm;
+    tab.isWelcome = false;
+    markTabDirty(tab, true);
+  });
 }
 
 /** Close a tab; in a project the last tab gives way to the welcome page, never to a session-only draft. */
@@ -683,33 +870,24 @@ function isDiscardableNewFile(tab: TabSession): boolean {
   );
 }
 
-/** Close the tab without saving and move its blank file to the system Trash (recoverable). */
-async function discardUntouchedNewFile(tab: TabSession) {
-  const path = tab.filePath!;
-  clearAutoSaveTimer(tab.id);
-  closeTabInManager(tab.id);
-  mountActiveTabIntoEditors();
-  scheduleSessionPersist();
-
-  const owner = [activeProject(), ...projects].find(p => p && isPathInside(p.rootPath, path)) ?? null;
-  const plan = owner ? planTrash(owner.rootPath, path) : null;
-  if (!owner || !plan?.ok) return;
-  try {
-    await invokeNative('trashPath', { root: owner.rootPath, path: plan.path });
-  } catch (e) {
-    showToast(errorText(e));
-    return;
+/** Move blank ⌘N files (already closed) to the system Trash (recoverable); one toast for the lot. */
+async function trashBlankNewFiles(tabs: readonly TabSession[]) {
+  const trashed: string[] = [];
+  for (const tab of tabs) {
+    const path = tab.filePath!;
+    const owner = [activeProject(), ...projects].find(p => p && isPathInside(p.rootPath, path)) ?? null;
+    const plan = owner ? planTrash(owner.rootPath, path) : null;
+    if (!owner || !plan?.ok) continue;
+    try {
+      await invokeNative('trashPath', { root: owner.rootPath, path: plan.path });
+      trashed.push(baseName(path));
+    } catch (e) {
+      showToast(errorText(e));
+    }
   }
+  if (trashed.length === 0) return;
   await refreshFileTree().catch(() => {});
-  showToast(`空白文件 ${baseName(path)} 已移到废纸篓`);
-}
-
-function syncFrontmatterUI(tab: TabSession) {
-  renderFrontmatterCard(frontmatterHost, tab.frontmatter, (nextFm) => {
-    tab.frontmatter = nextFm;
-    tab.isWelcome = false;
-    markTabDirty(tab, true);
-  });
+  showToast(trashed.length === 1 ? `空白文件 ${trashed[0]} 已移到废纸篓` : `${trashed.length} 个空白文件已移到废纸篓`);
 }
 
 function clearAutoSaveTimer(tabId: string) {
@@ -1535,6 +1713,8 @@ function closeTreeMenu() {
 }
 
 function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
+  closeTabMenu();
+  ctxMenuEl.classList.add('hidden');
   const proj = activeProject();
   const items: HTMLElement[] = [];
   const add = (label: string, run: () => void, danger = false) => {
@@ -2561,6 +2741,8 @@ ctxCopyAllBtn.addEventListener('click', () => {
 // Context menu on right-click across Markdown WYSIWYG, Markdown Source, and TXT/JSON/Code Editor
 function showEditorContextMenu(e: MouseEvent) {
   e.preventDefault();
+  closeTabMenu();
+  treeMenuEl.classList.add('hidden');
   if (pendingTextareaRightClickSel) {
     const { ta, start, end } = pendingTextareaRightClickSel;
     pendingTextareaRightClickSel = null;
@@ -2577,11 +2759,19 @@ function showEditorContextMenu(e: MouseEvent) {
   ctxMenuEl.style.left = `${Math.max(8, x)}px`;
   ctxMenuEl.style.top = `${Math.max(8, y)}px`;
   ctxMenuEl.classList.remove('hidden');
+  syncPopOpenClass();
 }
 
 editorMount.addEventListener('contextmenu', showEditorContextMenu);
 sourceEditor.addEventListener('contextmenu', showEditorContextMenu);
 codeWorkspaceEl.addEventListener('contextmenu', showEditorContextMenu);
+
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target as HTMLElement;
+  if (!t.closest('.ml-tab-item') && !t.closest('#ml-tab-menu')) {
+    closeTabMenu();
+  }
+});
 
 document.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
@@ -2590,6 +2780,7 @@ document.addEventListener('click', (e) => {
   if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
   if (!t.closest('#ml-project-pop') && !t.closest('#btn-project-switch')) projectPopEl.classList.add('hidden');
   if (!t.closest('#ml-tree-menu') && !t.closest('#btn-tree-new')) treeMenuEl.classList.add('hidden');
+  if (!t.closest('#ml-tab-menu')) closeTabMenu();
   if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
     composerEl.classList.add('hidden');
     composerState = null;
@@ -2603,9 +2794,11 @@ function syncPopOpenClass() {
     !newTabPopEl.classList.contains('hidden') ||
     !projectPopEl.classList.contains('hidden') ||
     !treeMenuEl.classList.contains('hidden') ||
+    !tabMenuEl.classList.contains('hidden') ||
     !exportPopEl.classList.contains('hidden') ||
     !ctxMenuEl.classList.contains('hidden') ||
     !settingsModalEl.classList.contains('hidden') ||
+    !updateModalEl.classList.contains('hidden') ||
     Boolean(histEl && !histEl.classList.contains('hidden'));
   appEl.classList.toggle('pop-open', anyOpen);
   if (anyOpen) {
@@ -2756,13 +2949,13 @@ let newProjectFileChain: Promise<void> = Promise.resolve();
  * ⌘N / ＋: inside a project, create a real file in the project's default directory (so auto-save covers it
  * from the first keystroke and nothing depends on session.json); in loose mode, an untitled draft as before.
  */
-function createNewDocumentTab(format: DocFormat = 'markdown') {
+function createNewDocumentTab(format: DocFormat = 'markdown', insertAfterTabId?: string) {
   const proj = activeProject();
   if (!proj) {
-    createDraftTab(format);
+    createDraftTab(format, insertAfterTabId);
     return;
   }
-  newProjectFileChain = newProjectFileChain.then(() => createProjectFile(proj, format)).catch(() => {});
+  newProjectFileChain = newProjectFileChain.then(() => createProjectFile(proj, format, insertAfterTabId)).catch(() => {});
 }
 
 /** Create every missing folder from the project root down to `dir` (each create is checked against the root natively). */
@@ -2780,7 +2973,7 @@ async function ensureProjectDir(root: string, dir: string): Promise<void> {
   }
 }
 
-async function createProjectFile(proj: ProjectEntry, format: DocFormat) {
+async function createProjectFile(proj: ProjectEntry, format: DocFormat, insertAfterTabId?: string) {
   const root = proj.rootPath;
   let dir = resolveNewFileDir(proj);
   if (dir !== root) {
@@ -2802,7 +2995,7 @@ async function createProjectFile(proj: ProjectEntry, format: DocFormat) {
   } catch (e) {
     // Never leave the user without somewhere to write
     showToast(`新建文件失败，已改为未命名草稿（${errorText(e)}）`);
-    createDraftTab(format);
+    createDraftTab(format, insertAfterTabId);
     return;
   }
   treeChildrenCache.delete(dir);
@@ -2810,19 +3003,31 @@ async function createProjectFile(proj: ProjectEntry, format: DocFormat) {
   if (activeProject()?.id !== proj.id) return;
   if (!(await openFileAtPath(plan.path))) return;
   const tab = tabManager.findTabByPath(plan.path);
-  if (tab) tabManager.updateTab(tab.id, { autoCreated: true });
+  if (tab) {
+    tabManager.updateTab(tab.id, { autoCreated: true });
+    // "在右侧新建标签": keep the new file next to the tab the menu was opened on
+    if (insertAfterTabId) {
+      tabManager.moveTabAfter(tab.id, insertAfterTabId);
+      renderTabBar();
+    }
+  }
   scheduleSessionPersist();
   if (format === 'markdown' && !tabManager.getActiveTab().isSourceMode) editor.commands.focus('end');
   showToast(`已新建 ${relativeToRoot(root, plan.path) ?? plan.name}`);
 }
 
-function createDraftTab(format: DocFormat = 'markdown') {
+function createDraftTab(format: DocFormat = 'markdown', insertAfterTabId?: string) {
   captureActiveTabSnapshot();
   const prev = tabManager.getActiveTab();
   if (prev.isDirty && prev.filePath) {
     flushPendingAutoSave(prev);
   }
-  tabManager.createNewTab({ format, dirPath: currentDirPath });
+  const anchorDir = insertAfterTabId ? tabManager.getTabById(insertAfterTabId)?.dirPath : undefined;
+  tabManager.createNewTab({
+    format,
+    dirPath: anchorDir ?? currentDirPath,
+    insertAfterTabId
+  });
   mountActiveTabIntoEditors();
   scheduleSessionPersist();
 }
@@ -3171,9 +3376,96 @@ function renderActiveSettingsPane() {
   });
   renderSettingsModal(settingsBodyEl, config, settingsTab, {
     onChange: (next) => void persistConfig(next),
-    onOpenHistory: () => void openHistoryModal()
+    onOpenHistory: () => void openHistoryModal(),
+    appVersion,
+    onCheckUpdates: () => void checkForUpdates(true),
+    onOpenExternal: (url) => void invokeNative('openExternal', { url })
   });
 }
+
+function closeUpdateModal() {
+  updateModalEl.classList.add('hidden');
+  pendingUpdateRelease = null;
+  syncPopOpenClass();
+}
+
+function openUpdateModal(release: UpdateReleaseInfo) {
+  pendingUpdateRelease = release;
+  const latestVer = normalizeVersion(release.latestVersion) || release.tagName;
+  const currentVer = normalizeVersion(release.currentVersion || appVersion);
+  const dateStr = formatReleaseDate(release.publishedAt);
+  updateTitleEl.textContent = `发现新版本 v${latestVer}`;
+  updateSubEl.textContent = [
+    currentVer ? `当前版本 v${currentVer}` : '',
+    dateStr ? `发布于 ${dateStr}` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  updateNotesEl.innerHTML = formatReleaseNotesHtml(release.releaseNotes);
+  updateModalEl.classList.remove('hidden');
+  syncPopOpenClass();
+}
+
+async function checkForUpdates(manual: boolean) {
+  if (isCheckingUpdates) {
+    if (manual) showToast('正在检查更新…');
+    return;
+  }
+  isCheckingUpdates = true;
+  if (manual) showToast('正在检查新版本…');
+  try {
+    const release = await invokeNative<UpdateReleaseInfo>('checkForUpdates');
+    if (release?.currentVersion) {
+      appVersion = normalizeVersion(release.currentVersion);
+    }
+    if (shouldPromptUpdate(release, config, manual)) {
+      openUpdateModal(release);
+    } else if (manual) {
+      const cur = normalizeVersion(release?.currentVersion || appVersion);
+      showToast(cur ? `当前已是最新版本 (v${cur})` : '当前已是最新版本');
+    }
+  } catch (err) {
+    if (manual) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`检查更新失败：${msg}`);
+    }
+  } finally {
+    isCheckingUpdates = false;
+  }
+}
+
+document.getElementById('btn-close-update')!.addEventListener('click', closeUpdateModal);
+document.getElementById('btn-update-later')!.addEventListener('click', closeUpdateModal);
+updateModalEl.addEventListener('click', (e) => {
+  if (e.target === updateModalEl) closeUpdateModal();
+});
+document.getElementById('btn-update-never')!.addEventListener('click', () => {
+  closeUpdateModal();
+  void persistConfig({ ...config, autoCheckUpdates: false });
+  if (!settingsModalEl.classList.contains('hidden')) renderActiveSettingsPane();
+  showToast('已关闭自动更新提示，可随时在菜单栏或设置中手动检查');
+});
+document.getElementById('btn-update-skip')!.addEventListener('click', () => {
+  const skipped = normalizeVersion(pendingUpdateRelease?.latestVersion || pendingUpdateRelease?.tagName);
+  closeUpdateModal();
+  if (skipped) {
+    void persistConfig({ ...config, skippedVersion: skipped });
+    if (!settingsModalEl.classList.contains('hidden')) renderActiveSettingsPane();
+    showToast(`已跳过 v${skipped}，下次发布更高版本时再提醒`);
+  }
+});
+document.getElementById('btn-update-now')!.addEventListener('click', () => {
+  if (!pendingUpdateRelease) return;
+  const targetUrl = pickUpdateDownloadUrl(pendingUpdateRelease);
+  closeUpdateModal();
+  void invokeNative('openExternal', { url: targetUrl });
+  showToast('已开始下载新版安装包，完成后拖入「应用程序」覆盖即可');
+});
+document.getElementById('btn-update-release-page')!.addEventListener('click', () => {
+  if (!pendingUpdateRelease) return;
+  const url = pendingUpdateRelease.htmlUrl || pickUpdateDownloadUrl(pendingUpdateRelease);
+  void invokeNative('openExternal', { url });
+});
 
 function openSettings() {
   settingsModalEl.classList.remove('hidden');
@@ -3907,6 +4199,11 @@ historyRestoreBtn.addEventListener('click', async () => {
 // ── Global macOS & Multi-Tab Keyboard Shortcuts ──
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (!updateModalEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeUpdateModal();
+      return;
+    }
     if (!settingsModalEl.classList.contains('hidden')) {
       e.preventDefault();
       settingsModalEl.classList.add('hidden');
@@ -3926,6 +4223,11 @@ window.addEventListener('keydown', (e) => {
     if (!treeMenuEl.classList.contains('hidden')) {
       e.preventDefault();
       closeTreeMenu();
+      return;
+    }
+    if (!tabMenuEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeTabMenu();
       return;
     }
   }
@@ -4117,6 +4419,7 @@ onNativeEvent('menuAction', (payload) => {
     scheduleSessionPersist();
   } else if (action === 'toggleSource') toggleSourceMode();
   else if (action === 'settings') openSettings();
+  else if (action === 'checkForUpdates') void checkForUpdates(true);
   else if (action === 'exportPDF') document.getElementById('btn-do-export-pdf')!.click();
 });
 
@@ -4736,4 +5039,16 @@ onNativeEvent('fsChanged', (payload) => {
     void refreshFileTree().catch(() => {});
   }
   invokeNative('ready').catch(() => {});
+  invokeNative<{ version?: string }>('getAppVersion')
+    .then((res) => {
+      if (res?.version) appVersion = normalizeVersion(res.version);
+    })
+    .catch(() => {});
+  if (isNative() && config.autoCheckUpdates !== false) {
+    window.setTimeout(() => {
+      if (config.autoCheckUpdates !== false) {
+        void checkForUpdates(false);
+      }
+    }, 3500);
+  }
 })();

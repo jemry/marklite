@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuPrevTab() { mainController?.sendMenuAction("prevTab") }
     @objc private func menuNextTab() { mainController?.sendMenuAction("nextTab") }
     @objc private func menuSettings() { ensureMainController().sendMenuAction("settings") }
+    @objc private func menuCheckForUpdates() { ensureMainController().sendMenuAction("checkForUpdates") }
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
@@ -64,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "关于 MarkLite", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "检查更新…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "AI 与偏好设置...", action: #selector(menuSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
