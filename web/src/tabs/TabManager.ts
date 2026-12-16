@@ -26,6 +26,9 @@ export interface TabSession {
   selection: { from: number; to: number };
   /** Created on disk by ⌘N inside a project: trashed on close if the user never wrote anything. */
   autoCreated?: boolean;
+  /** File system times (ms) for the title bar; memory only, re-read from disk, never written to the session. */
+  createdAt?: number | null;
+  modifiedAt?: number | null;
 }
 
 export interface PersistedTabEntry {

@@ -121,6 +121,7 @@ import {
   escapeHtml,
   isSafeExternalUrl
 } from './utils/security';
+import { describeDocTimes } from './utils/formatDocTime';
 import {
   createLocalAwareImageExtension,
   extractAndRewriteDraftImages,
@@ -223,6 +224,7 @@ const appEl = document.getElementById('app')!;
 const docDirCrumbEl = document.getElementById('doc-dir-crumb')!;
 const docTitleEl = document.getElementById('doc-title')!;
 const copyPathBtnEl = document.getElementById('btn-copy-path')!;
+const docTimesEl = document.getElementById('doc-times')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const tabsListEl = document.getElementById('ml-tabs-list')!;
 const newTabPopEl = document.getElementById('ml-new-tab-pop')!;
@@ -1101,6 +1103,35 @@ function updatePathBreadcrumb(tab: TabSession) {
     docDirCrumbEl.classList.add('hidden');
     copyPathBtnEl.classList.add('hidden');
   }
+  renderDocTimes(tab);
+}
+
+/** Title-bar creation / modification time of the active file; looked up lazily the first time a tab is shown. */
+function renderDocTimes(tab: TabSession) {
+  const enabled = config.showDocTimes !== false && Boolean(tab.filePath);
+  const info = enabled ? describeDocTimes(tab, new Date()) : null;
+  docTimesEl.classList.toggle('hidden', !info);
+  docTimesEl.textContent = info?.text ?? '';
+  docTimesEl.title = info?.title ?? '';
+  if (enabled && tab.createdAt === undefined && tab.modifiedAt === undefined) void refreshDocTimes(tab);
+}
+
+/** Re-read a tab's file times from disk (open, external change); a failed lookup just hides them. */
+async function refreshDocTimes(tab: TabSession) {
+  const path = tab.filePath;
+  if (!path) return;
+  // Mark as looked up so an unreadable file is not stat'ed again on every render
+  tab.createdAt ??= null;
+  tab.modifiedAt ??= null;
+  try {
+    const t = await invokeNative<{ createdAt?: number; modifiedAt?: number }>('statPath', { path });
+    if (tab.filePath !== path) return; // renamed or re-targeted meanwhile
+    tab.createdAt = t?.createdAt ?? null;
+    tab.modifiedAt = t?.modifiedAt ?? null;
+  } catch {
+    return;
+  }
+  if (tabManager.getActiveTab().id === tab.id) renderDocTimes(tab);
 }
 
 // ── File Operations (Multi-Tab Aware) ──
@@ -1230,7 +1261,13 @@ async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> 
     diskContent = tab.content;
   }
 
-  await invokeNative('writeFile', { path: targetPath, content: diskContent });
+  const written = await invokeNative<{ createdAt?: number; modifiedAt?: number }>('writeFile', { path: targetPath, content: diskContent });
+  if (typeof written?.modifiedAt === 'number') {
+    tab.createdAt = written.createdAt ?? null;
+    tab.modifiedAt = written.modifiedAt;
+  } else {
+    tab.createdAt = tab.modifiedAt = undefined; // unknown: looked up again on next render
+  }
 
   if (!useInlineAnn) {
     await invokeNative('saveSidecarAnnotations', {
@@ -1243,6 +1280,7 @@ async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> 
   tab.isWelcome = false;
   if (tab.id === tabManager.getActiveTab().id) {
     dirtyDotEl.classList.remove('dirty');
+    renderDocTimes(tab);
   }
   renderTabBar();
   scheduleSessionPersist();
@@ -2326,6 +2364,7 @@ function applyConfigToUI() {
   updateAnnotationStorageBadge(tabManager.getActiveTab());
   applyWordWrapUI();
   appEl.classList.toggle('hide-code-lines', config.codeBlockLineNumbers === false);
+  renderDocTimes(tabManager.getActiveTab());
 
   // Sync Copilot model selector safely
   const sel = document.getElementById('copilot-model-select') as HTMLSelectElement;
@@ -4667,7 +4706,11 @@ onNativeEvent('fsChanged', (payload) => {
   if (fsChangeTimer) window.clearTimeout(fsChangeTimer);
   fsChangeTimer = window.setTimeout(() => {
     fsChangeTimer = null;
-    if (!isSwitchingProject && activeProject()?.id === proj.id) void refreshFileTree().catch(() => {});
+    if (isSwitchingProject || activeProject()?.id !== proj.id) return;
+    void refreshFileTree().catch(() => {});
+    // Another program may have edited the open file: its modification time follows
+    const active = tabManager.getActiveTab();
+    if (active.filePath && config.showDocTimes !== false) void refreshDocTimes(active);
   }, 250);
 });
 

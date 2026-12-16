@@ -1116,4 +1116,77 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+  test('14. Title bar shows file creation & modification time: lazy lookup, live after save and external change, toggle, hidden for drafts', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.clock.setFixedTime(new Date(2026, 11, 16, 11, 30));
+    const times = page.locator('#doc-times');
+    const setTimes = (path: string, createdAt: number, modifiedAt: number) =>
+      page.evaluate(([p, c, m]) => {
+        const t = JSON.parse(localStorage.getItem('marklite_vfs_times') || '{}');
+        t[p as string] = { createdAt: c, modifiedAt: m };
+        localStorage.setItem('marklite_vfs_times', JSON.stringify(t));
+      }, [path, createdAt, modifiedAt] as const);
+    const ms = (y: number, mo: number, d: number, h: number, mi: number, sec = 0) => new Date(y, mo - 1, d, h, mi, sec).getTime();
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Unsaved draft and a file whose times cannot be read: nothing shown
+    await page.click('#btn-new');
+    await expect(times).toBeHidden();
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await expect(times).toBeHidden();
+
+    // A file with times: short label, full time on hover
+    await setTimes('/projects/alpha/README.md', ms(2020, 5, 4, 20, 28, 31), ms(2026, 12, 15, 9, 0));
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await page.locator('[data-file-path="/projects/alpha/README.md"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('README.md');
+    await expect(times).toHaveText('创建 2020-05-04 · 修改 昨天 09:00');
+    await expect(times).toHaveAttribute('title', '创建时间：2020-05-04 20:28:31\n修改时间：2026-12-15 09:00:00');
+
+    // Editing auto-saves: modification time moves to now, creation time is kept
+    await page.locator('.ProseMirror h1').click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('!');
+    await expect(times).toHaveText('创建 2020-05-04 · 修改 今天 11:30', { timeout: 4000 });
+
+    // Another program changes the file: the FS event refreshes the label
+    await setTimes('/projects/alpha/README.md', ms(2020, 5, 4, 20, 28, 31), ms(2026, 3, 1, 8, 15));
+    await page.evaluate(() => window.__mlEvent?.('fsChanged', { root: '/projects/alpha', paths: [''] }));
+    await expect(times).toHaveText('创建 2020-05-04 · 修改 03-01 08:15');
+
+    // ⌘N file: created and modified now
+    await page.click('#btn-tab-add');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130.md');
+    await expect(times).toHaveText('创建 今天 11:30 · 修改 今天 11:30');
+
+    // Switching tabs shows each file's own times
+    await page.locator('.ml-tab-item', { hasText: 'README.md' }).click();
+    await expect(times).toHaveText('创建 2020-05-04 · 修改 03-01 08:15');
+
+    // Preference off hides it; back on shows it again
+    await page.click('#btn-settings');
+    await page.click('[data-cfg-tab="general"]');
+    await page.click('#cfg-toggle-doc-times');
+    await expect(page.locator('#cfg-toggle-doc-times')).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
+    await expect(times).toBeHidden();
+    expect((await page.evaluate(() => JSON.parse(localStorage.getItem('marklite_config')!))).showDocTimes).toBe(false);
+    await page.click('#btn-settings');
+    await page.click('[data-cfg-tab="general"]');
+    await page.click('#cfg-toggle-doc-times');
+    await page.keyboard.press('Escape');
+    await expect(times).toHaveText('创建 2020-05-04 · 修改 03-01 08:15');
+
+    // Times are never written into the session
+    await page.waitForTimeout(600);
+    const session = await page.evaluate(() => localStorage.getItem('marklite_session') || '');
+    expect(session).not.toContain('createdAt');
+    expect(session).not.toContain('modifiedAt');
+
+    expect(errors).toEqual([]);
+  });
 });

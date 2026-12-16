@@ -31,6 +31,8 @@ export interface AppConfig {
   wordWrap: boolean;
   /** Show line numbers on code blocks in rich (WYSIWYG) Markdown mode */
   codeBlockLineNumbers: boolean;
+  /** Show the open file's creation / modification time in the title bar */
+  showDocTimes: boolean;
   providers: AiProvider[];
   presets: AiPreset[];
 }
@@ -41,6 +43,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   activeModelId: 'deepseek',
   wordWrap: true,
   codeBlockLineNumbers: true,
+  showDocTimes: true,
   providers: [
     {
       id: 'deepseek',
@@ -166,6 +169,29 @@ function writeBrowserVfs(vfs: Record<string, string>): void {
   localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
 }
 
+type BrowserFileTimes = Record<string, { createdAt: number; modifiedAt: number }>;
+
+function readBrowserFileTimes(): BrowserFileTimes {
+  try {
+    return JSON.parse(localStorage.getItem('marklite_vfs_times') || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function writeBrowserFileTimes(times: BrowserFileTimes): void {
+  localStorage.setItem('marklite_vfs_times', JSON.stringify(times));
+}
+
+/** Record a write like a file system: creation time set once, modification time on every write. */
+function touchBrowserFileTimes(path: string): { createdAt: number; modifiedAt: number } {
+  const times = readBrowserFileTimes();
+  const now = Date.now();
+  times[path] = { createdAt: times[path]?.createdAt ?? now, modifiedAt: now };
+  writeBrowserFileTimes(times);
+  return times[path];
+}
+
 // Browser dev fallback so web/ can be run & E2E-tested cleanly in Chromium/WebKit via Vite
 async function browserFallback<T>(action: string, payload: Record<string, unknown>): Promise<T> {
   if (action === 'loadConfig') {
@@ -210,8 +236,16 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
       const vfs = readBrowserVfs();
       vfs[p] = content;
       writeBrowserVfs(vfs);
+      return { ok: true, ...touchBrowserFileTimes(p) } as T;
     }
     return { ok: true } as T;
+  }
+  if (action === 'statPath') {
+    const p = String(payload.path || '');
+    const times = readBrowserFileTimes()[p];
+    // Seeded VFS files have no recorded times: behave like a file system that cannot tell
+    if (!times) throw new Error('无法读取文件信息');
+    return times as T;
   }
   if (action === 'listDir') {
     const dir = String(payload.path || '').replace(/\/+$/, '');
@@ -274,18 +308,28 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
       const p = String(payload.path || '');
       if (!p || existsAt(p)) throw new Error('同名文件或文件夹已存在');
       if (payload.kind === 'dir') vfs[`${p}/.keep`] = '';
-      else vfs[p] = String(payload.content ?? '');
+      else {
+        vfs[p] = String(payload.content ?? '');
+        touchBrowserFileTimes(p);
+      }
     } else if (action === 'renamePath') {
       const from = String(payload.from || '');
       const to = String(payload.to || '');
       if (!existsAt(from)) throw new Error('原文件不存在，可能已被移动或删除');
       if (existsAt(to)) throw new Error('同名文件或文件夹已存在');
+      const times = readBrowserFileTimes();
       for (const k of Object.keys(vfs)) {
         if (k === from || k.startsWith(`${from}/`)) {
           vfs[to + k.slice(from.length)] = vfs[k];
           delete vfs[k];
+          // A rename keeps the file (same inode on disk): its times move with it
+          if (times[k]) {
+            times[to + k.slice(from.length)] = times[k];
+            delete times[k];
+          }
         }
       }
+      writeBrowserFileTimes(times);
     } else {
       const p = String(payload.path || '');
       for (const k of Object.keys(vfs)) {
