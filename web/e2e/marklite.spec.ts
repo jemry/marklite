@@ -911,4 +911,90 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('12. Reveal the open file in the tree (⌘⇧J / 定位): expands, scrolls, highlights; explains when it cannot', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    // 40 sibling folders sort before docs/, so its file sits below the fold once revealed
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      for (let i = 1; i <= 40; i++) v[`/projects/alpha/d${String(i).padStart(2, '0')}/x.md`] = '# x\n';
+      v['/projects/alpha/docs/api/deep.md'] = '# Deep\n';
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    const toast = page.locator('#ml-toast');
+    const deepRow = page.locator('#files-list [data-file-path="/projects/alpha/docs/api/deep.md"]');
+
+    // Loose mode (no project): the tree is re-rooted at the file's folder
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/metrics.json' }));
+    await expect(page.locator('#doc-title')).toHaveText('metrics.json');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(page.locator('#files-list [data-file-path="/workspace/metrics.json"]')).toBeInViewport();
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/beta' }));
+    await expect(page.locator('#project-name')).toHaveText('beta');
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+
+    // Open docs/api/deep.md, then collapse docs/, hide the sidebar and leave it on the outline pane
+    await page.click('[data-side-tab="files"]');
+    const docsDir = page.locator('[data-dir-path="/projects/alpha/docs"]');
+    await docsDir.click();
+    await page.locator('[data-dir-path="/projects/alpha/docs/api"]').click();
+    await deepRow.click();
+    await expect(page.locator('#doc-title')).toHaveText('deep.md');
+    await docsDir.click();
+    await expect(deepRow).toHaveCount(0);
+    await page.locator('#files-list').evaluate((el) => { el.scrollTop = 0; });
+    await page.click('[data-side-tab="outline"]');
+    await page.click('#btn-sidebar');
+    await expect(page.locator('#ml-sidebar')).toHaveClass(/collapsed/);
+
+    // ⌘⇧J: sidebar back, files pane, ancestors expanded, row scrolled into view and flashed
+    await page.locator('.ProseMirror').click();
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(page.locator('#ml-sidebar')).not.toHaveClass(/collapsed/);
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(deepRow).toBeInViewport();
+    await expect(deepRow).toHaveClass(/active/);
+    await expect(deepRow).toHaveClass(/ml-reveal-flash/);
+    await expect(deepRow).not.toHaveClass(/ml-reveal-flash/, { timeout: 3000 });
+
+    // The header button does the same; afterwards "+" creates next to the revealed file
+    await page.locator('[data-dir-path="/projects/alpha/d01"]').click();
+    await expect(page.locator('[data-dir-path="/projects/alpha/d01"]')).toHaveClass(/selected/);
+    await docsDir.click();
+    await page.click('#btn-tree-reveal');
+    await expect(deepRow).toBeInViewport();
+    await expect(page.locator('[data-dir-path="/projects/alpha/d01"]')).not.toHaveClass(/selected/);
+
+    // A file that appeared after the tree was first listed (opened from outside) is found too
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      v['/projects/alpha/docs/api/late.md'] = '# Late\n';
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/alpha/docs/api/late.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('late.md');
+    await page.click('#btn-tree-reveal');
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/api/late.md"]')).toBeInViewport();
+
+    // Cannot reveal: other project's file, hidden folder, unsaved document
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/beta/notes.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('不在项目「alpha」中，它属于项目「beta」');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/alpha/node_modules/pkg/readme.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('readme.md');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('「node_modules」目录在目录树中被隐藏');
+    await page.click('#btn-new');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('文档尚未保存');
+
+    expect(errors).toEqual([]);
+  });
 });

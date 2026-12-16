@@ -797,6 +797,9 @@ function renderShortcutsAndHistoryCards(
         { label: '全文查找与替换', keys: ['⌘', 'F'] },
         { label: '专注阅读写作模式', keys: ['⌘', '⇧', 'F'] },
         { label: '折叠 / 展开左侧边栏', keys: ['⌘', '⇧', 'L'] },
+        { label: '切换项目', keys: ['⌘', '⇧', 'O'] },
+        { label: '项目全文搜索', keys: ['⌘', '⇧', 'K'] },
+        { label: '在目录树中定位当前文件', keys: ['⌘', '⇧', 'J'] },
         { label: '唤起右侧 AI Copilot', keys: ['⌘', '⇧', 'A'] }
       ]
     },

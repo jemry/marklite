@@ -99,6 +99,7 @@ import {
   emptyWorkspaceSession,
   filterTreeEntries,
   migrateWorkspaceSession,
+  planReveal,
   relativeToRoot,
   removeProject,
   renameProject,
@@ -1633,6 +1634,52 @@ treeNewBtn.addEventListener('click', (e) => {
   const dir = resolveCreateDir(proj.rootPath, treeSelectedDir, tabManager.getActiveTab().filePath ?? null);
   const rect = treeNewBtn.getBoundingClientRect();
   showTreeMenuAt(rect.left, rect.bottom + 4, { path: dir, isDir: true, isRoot: true });
+});
+
+// ── Reveal the open file in the tree (⌘⇧J / "定位") ──
+function findTreeFileRow(path: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`#files-list [data-file-path="${CSS.escape(path)}"]`);
+}
+
+async function revealActiveFileInTree() {
+  const tab = tabManager.getActiveTab();
+  const proj = activeProject();
+  const filePath = tab.filePath ?? null;
+  if (proj) {
+    const plan = planReveal(proj.rootPath, filePath, projects);
+    if (plan.kind === 'untitled') return showToast('文档尚未保存，无法在目录树中定位');
+    if (plan.kind === 'outside') {
+      return showToast(plan.owner
+        ? `该文件不在项目「${proj.name}」中，它属于项目「${plan.owner.name}」（⌘⇧O 切换项目）`
+        : `该文件不在项目「${proj.name}」中`);
+    }
+    if (plan.kind === 'hidden') return showToast(`该文件所在的「${plan.dirName}」目录在目录树中被隐藏`);
+    plan.expand.forEach(d => expandedDirs.add(d));
+  } else if (!filePath) {
+    return showToast('文档尚未保存，无法在目录树中定位');
+  }
+  const path = filePath!;
+
+  if (sidebarEl.classList.contains('collapsed')) document.getElementById('btn-sidebar')!.click();
+  document.querySelector<HTMLButtonElement>('[data-side-tab="files"]')?.click();
+  treeSelectedDir = null; // "+" now creates next to this file
+
+  // Listings stay fresh without a re-read: opening a file and FS events already refresh the tree
+  if (proj) await refreshFileTree(null, { keepCache: true });
+  else await refreshFileTree(tab.dirPath || parentDir(path), { keepCache: true });
+  const row = findTreeFileRow(path);
+  if (!row) return showToast('目录树中未找到该文件');
+  row.scrollIntoView({ block: 'center' });
+  row.classList.remove('ml-reveal-flash');
+  void row.offsetWidth; // restart the animation on repeated reveals
+  row.classList.add('ml-reveal-flash');
+  window.setTimeout(() => row.classList.remove('ml-reveal-flash'), 1300);
+  scheduleSessionPersist(); // expanded folders are part of the session
+}
+
+document.getElementById('btn-tree-reveal')!.addEventListener('click', (e) => {
+  e.stopPropagation();
+  void revealActiveFileInTree();
 });
 
 // ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
@@ -3720,6 +3767,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
   else if (k === 'o' && e.shiftKey) { e.preventDefault(); toggleProjectPop(); }
   else if (k === 'k' && e.shiftKey) { e.preventDefault(); focusProjectSearch(); }
+  else if (k === 'j' && e.shiftKey) { e.preventDefault(); void revealActiveFileInTree(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }
   else if (k === 'r' && e.shiftKey) { e.preventDefault(); applyAnnotation('red'); }
   else if (k === 'b' && e.shiftKey) { e.preventDefault(); applyAnnotation('blue'); }
