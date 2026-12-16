@@ -171,3 +171,31 @@ describe('新建文件 · autoCreated 标记随会话持久化', () => {
     expect(t.autoCreated).toBe(true);
   });
 });
+
+describe('关闭最后一个标签后的占位', () => {
+  const openOne = (mgr: TabManager) =>
+    mgr.openOrActivateFile({
+      filePath: '/w/proj/a.md', dirPath: '/w/proj', title: 'a.md', rawContent: '# a\n', annotationStorage: 'sidecar'
+    }).tab;
+
+  it('默认（未归属模式）补一个未命名草稿，行为不变', () => {
+    const mgr = new TabManager('# 欢迎');
+    const t = openOne(mgr);
+    const r = mgr.closeTab(t.id);
+    expect(r.wasLastTab).toBe(true);
+    expect(r.active.isWelcome).toBe(false);
+    expect(r.active.filePath).toBeNull();
+    expect(r.active.title).toMatch(/^未命名-\d+\.md$/);
+  });
+
+  it('项目模式补欢迎页：不产生只存在会话里的草稿', () => {
+    const mgr = new TabManager('# 欢迎');
+    const t = openOne(mgr);
+    const r = mgr.closeTab(t.id, { whenEmpty: 'welcome' });
+    expect(r.wasLastTab).toBe(true);
+    expect(r.active.isWelcome).toBe(true);
+    expect(r.active.content).toContain('欢迎');
+    // An untouched welcome tab is not persisted, so nothing lives only in session.json
+    expect(mgr.toPersistedSession(null).tabs).toEqual([]);
+  });
+});

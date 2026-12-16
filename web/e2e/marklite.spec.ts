@@ -1030,6 +1030,9 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await page.locator('.ml-tab-item.active .ml-tab-close').click();
     await expect(toast).toContainText('空白文件 2026-12-16-1130.md 已移到废纸篓');
     expect((await vfs())['/projects/alpha/2026-12-16-1130.md']).toBeUndefined();
+    // It was the last tab: the project falls back to the welcome page, not to a session-only draft
+    await expect(page.locator('#doc-title')).toHaveText('欢迎使用.md');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
 
     // 3. Set docs/ as the default: badge in the tree, menu shows it is current, root offers reset
     const docsRow = page.locator('#files-list [data-dir-path="/projects/alpha/docs"]');
@@ -1052,6 +1055,16 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect.poll(async () => (await vfs())['/projects/alpha/docs/2026-12-16-1130.md'], { timeout: 4000 }).toContain('x');
     await page.click('#btn-tab-add');
     await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130-2.md');
+
+    // 4b. Blank in the editor but written by another program: closing keeps the file on disk
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      v['/projects/alpha/docs/2026-12-16-1130-2.md'] = '# 2026-12-16-1130-2\n\n外部写入\n';
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    await page.locator('.ml-tab-item.active .ml-tab-close').click();
+    await expect(page.locator('.ml-tab-item', { hasText: '2026-12-16-1130-2.md' })).toHaveCount(0);
+    expect((await vfs())['/projects/alpha/docs/2026-12-16-1130-2.md']).toContain('外部写入');
 
     // 5. A written file is kept on close (no trash)
     await page.locator('.ml-tab-item', { hasText: '2026-12-16-1130.md' }).click();

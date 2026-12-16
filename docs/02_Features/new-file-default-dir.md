@@ -47,6 +47,7 @@
 | ⌘N / ⌘T / 标签栏「＋」/ 菜单「新建」（项目模式） | 在默认目录下创建 `YYYY-MM-DD-HHmm.md`，初始内容沿用 `initialContentForNewFile`（`# 文件名`），自动打开并聚焦正文 |
 | 标签栏「＋」下拉选 JSON / TXT（项目模式） | 同上，扩展名换成 `.json` / `.txt` |
 | 未归属模式 | 与现在完全一致：生成未命名草稿 |
+| 关闭项目里的最后一个标签 | 补一个欢迎页，**不再补未命名草稿**（草稿的正文只存在会话里，正是本功能要消除的风险）；未归属模式仍补草稿 |
 | 默认目录已被删除或改名到别处 | 新建时逐级补建缺失的目录（每一级都过越界校验）；补建失败则回退到根目录并 toast 提示 |
 | 在树里重命名默认目录（或其上级） | `newFileDir` 随之重映射（复用 `remapPath` 思路，换算回相对路径） |
 | 把默认目录移到废纸篓 | 清空 `newFileDir`，回到根目录，toast 提示 |
@@ -58,7 +59,8 @@
 
 1. 标签带 `autoCreated: true`；
 2. 当前正文去掉首尾空白后，为空或等于该文件名对应的初始内容（`initialContentForNewFile(name).trim()`）；
-3. 文件仍在项目根目录内（越界校验沿用 `planTrash`）。
+3. **磁盘上的文件也是空白**：关闭前重新读一次文件再判断，防止误删其他程序写进去的内容；读取失败时一律保留；
+4. 文件仍在项目根目录内（越界校验沿用 `planTrash`）。
 
 不满足任何一条都按普通文件关闭。补充约定：
 
@@ -72,7 +74,7 @@
 |---|---|
 | `web/src/projects/ProjectWorkspace.ts` | `ProjectEntry.newFileDir?: string`；`sanitizeProjects` 透传并规范化；新增纯函数 `setNewFileDir` / `resolveNewFileDir(root, rel)`（返回绝对路径，越界回退根目录）/ `remapNewFileDir(project, from, to)` |
 | `web/src/projects/FileOps.ts` | 新增 `isUntouchedNewFile(name, content)`（第 5 节条件 2，忽略所有空白后比较）；`timestampFileName` 增加扩展名参数 |
-| `web/src/tabs/TabManager.ts` | `autoCreated` 字段的创建、持久化、恢复 |
+| `web/src/tabs/TabManager.ts` | `autoCreated` 字段的创建、持久化、恢复；`closeTab` 增加 `whenEmpty: 'draft' \| 'welcome'`，决定最后一个标签关闭后补什么 |
 | `web/src/main.ts` | `createNewDocumentTab`：项目模式下改走「解析默认目录 → `ensureProjectDir` 逐级补建（用 `listDir` 判断是否存在，大小写不敏感）→ `createEntry` → `openFileAtPath` → 标记 `autoCreated`」，多次连按串行执行；失败回退草稿。`requestCloseTab`：加第 5 节判断，调用 `trashPath`。树右键菜单加两项；树行渲染加 📥 标记；重命名 / 废纸篓流程里同步 `newFileDir` |
 | 原生层 | **不改**。复用已有的 `createEntry`（已存在则失败、不覆盖，`withIntermediateDirectories: false` 所以前端逐级补建）、`trashPath`、`listDir` |
 | `web/src/bridge.ts` | 浏览器回退无需改动（`projects` 整体存 localStorage） |

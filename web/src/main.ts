@@ -633,7 +633,7 @@ async function requestCloseTab(tabId: string) {
   const target = tabManager.getTabById(tabId);
   if (!target) return;
 
-  if (isDiscardableNewFile(target)) {
+  if (isDiscardableNewFile(target) && (await isBlankOnDisk(target.filePath!))) {
     await discardUntouchedNewFile(target);
     return;
   }
@@ -649,9 +649,24 @@ async function requestCloseTab(tabId: string) {
   }
 
   clearAutoSaveTimer(target.id);
-  tabManager.closeTab(tabId);
+  closeTabInManager(tabId);
   mountActiveTabIntoEditors();
   scheduleSessionPersist();
+}
+
+/** Close a tab; in a project the last tab gives way to the welcome page, never to a session-only draft. */
+function closeTabInManager(tabId: string) {
+  tabManager.closeTab(tabId, { whenEmpty: activeProject() ? 'welcome' : 'draft' });
+}
+
+/** The file on disk is blank too: guards against trashing text another program wrote into it. Unreadable → keep it. */
+async function isBlankOnDisk(path: string): Promise<boolean> {
+  try {
+    const res = await invokeNative<{ content: string }>('readFile', { path });
+    return isUntouchedNewFile(baseName(path), res.content ?? '');
+  } catch {
+    return false;
+  }
 }
 
 /** A file ⌘N created in a project that still holds nothing the user wrote (no body, frontmatter or annotations). */
@@ -669,7 +684,7 @@ function isDiscardableNewFile(tab: TabSession): boolean {
 async function discardUntouchedNewFile(tab: TabSession) {
   const path = tab.filePath!;
   clearAutoSaveTimer(tab.id);
-  tabManager.closeTab(tab.id);
+  closeTabInManager(tab.id);
   mountActiveTabIntoEditors();
   scheduleSessionPersist();
 
@@ -1704,7 +1719,7 @@ async function trashTreeEntry(path: string, isDir: boolean) {
   if (treeSelectedDir && isPathInside(path, treeSelectedDir)) treeSelectedDir = null;
   for (const t of affected) {
     clearAutoSaveTimer(t.id);
-    tabManager.closeTab(t.id);
+    closeTabInManager(t.id);
   }
   expandedDirs = new Set([...expandedDirs].filter(d => !isPathInside(path, d)));
   const clearedProjects = projects.map(p => clearProjectNewFileDirUnder(p, path));

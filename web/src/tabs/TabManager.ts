@@ -56,14 +56,11 @@ export class TabManager {
   private tabs: TabSession[] = [];
   private activeTabId = '';
   private untitledSeq = 1;
+  private readonly welcomeMd: string;
 
   constructor(initialWelcomeMd = '') {
-    const first = this.buildTab({
-      title: '欢迎使用.md',
-      format: 'markdown',
-      rawContent: initialWelcomeMd,
-      isWelcome: true
-    });
+    this.welcomeMd = initialWelcomeMd;
+    const first = this.buildWelcomeTab();
     this.tabs = [first];
     this.activeTabId = first.id;
   }
@@ -246,7 +243,11 @@ export class TabManager {
     return target;
   }
 
-  closeTab(tabId: string): {
+  /**
+   * `whenEmpty` decides what replaces the last tab: an untitled draft (loose mode), or the welcome page
+   * (project mode, where every new document must go through ⌘N and land on disk).
+   */
+  closeTab(tabId: string, opts?: { whenEmpty?: 'draft' | 'welcome' }): {
     closed: TabSession | null;
     active: TabSession;
     wasLastTab: boolean;
@@ -258,6 +259,12 @@ export class TabManager {
 
     const [closed] = this.tabs.splice(idx, 1);
     if (this.tabs.length === 0) {
+      if (opts?.whenEmpty === 'welcome') {
+        const welcome = this.buildWelcomeTab();
+        this.tabs = [welcome];
+        this.activeTabId = welcome.id;
+        return { closed, active: welcome, wasLastTab: true };
+      }
       const fresh = this.createNewTab({ format: 'markdown', dirPath: closed.dirPath });
       return { closed, active: fresh, wasLastTab: true };
     }
@@ -337,6 +344,10 @@ export class TabManager {
       selection: { from: 0, to: 0 },
       ...(entry.autoCreated ? { autoCreated: true } : {})
     };
+  }
+
+  private buildWelcomeTab(): TabSession {
+    return this.buildTab({ title: '欢迎使用.md', format: 'markdown', rawContent: this.welcomeMd, isWelcome: true });
   }
 
   private buildTab(opts: {
