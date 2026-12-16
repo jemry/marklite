@@ -623,8 +623,10 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
     await expect(page.locator('#doc-title')).toHaveText('guide.md');
 
-    // New folder at project root via header "＋"
-    await page.click('#btn-tree-new');
+    // New folder at project root via the tree's blank area ("＋" would now target docs/, next to the open file)
+    const listBox = (await page.locator('#files-list').boundingBox())!;
+    await page.locator('#files-list').click({ button: 'right', position: { x: 20, y: listBox.height - 10 } });
+    await expect(menuItem('重命名')).toHaveCount(0);
     await menuItem('新建文件夹').click();
     await page.locator('.ml-tree-input').fill('specs');
     await page.keyboard.press('Enter');
@@ -778,6 +780,220 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('#find-input')).toHaveValue('需求');
     // Counter follows the jumped-to (2nd) occurrence instead of resetting to 1
     await expect(page.locator('#ml-find-bar')).toContainText('2/2');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('11. Editor polish: wrap-aware gutters, source-mode & code-block line numbers, timestamp names, click below heading enters body', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.clock.setFixedTime(new Date(2026, 11, 15, 23, 30));
+    const vfs = () => page.evaluate(() => JSON.parse(localStorage.getItem('marklite_vfs') || '{}') as Record<string, string>);
+    const writeVfs = (path: string, content: string) =>
+      page.evaluate(([p, c]) => {
+        const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+        v[p] = c;
+        localStorage.setItem('marklite_vfs', JSON.stringify(v));
+      }, [path, content]);
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // 1a. Code workspace gutter follows soft-wrapped rows; textarea never scrolls internally
+    await writeVfs('/workspace/long.txt', 'short line 1\n' + 'x'.repeat(400) + '\nline 3\n');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/long.txt' }));
+    await expect(page.locator('#ml-code-gutter .ml-gutter-row')).toHaveCount(4);
+    const layout = async () => page.evaluate(() => {
+      const ta = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+      const rows = [...document.querySelectorAll<HTMLElement>('#ml-code-gutter .ml-gutter-row')].map(r => r.getBoundingClientRect().height);
+      const lh = parseFloat(getComputedStyle(ta).lineHeight);
+      const pad = parseFloat(getComputedStyle(ta).paddingTop) + parseFloat(getComputedStyle(ta).paddingBottom);
+      // True text height: temporarily drop min-height/height so scrollHeight reflects the content only
+      const saved = [ta.style.minHeight, ta.style.height];
+      ta.style.minHeight = '0';
+      ta.style.height = '0';
+      const content = ta.scrollHeight - pad;
+      [ta.style.minHeight, ta.style.height] = saved;
+      return { rows, lh, sum: rows.reduce((a, b) => a + b, 0), content, internalScroll: ta.scrollHeight - ta.clientHeight };
+    });
+    const wrapped = await layout();
+    expect(wrapped.rows[1]).toBeGreaterThan(wrapped.lh * 1.5);
+    expect(Math.abs(wrapped.sum - wrapped.content)).toBeLessThanOrEqual(2);
+    expect(wrapped.internalScroll).toBeLessThanOrEqual(1);
+    await page.click('#btn-code-wrap');
+    await expect.poll(async () => (await layout()).rows[1]).toBeLessThan(wrapped.lh * 1.2);
+
+    // 1b. Markdown source mode shows a gutter
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    await page.keyboard.press('Meta+/');
+    await expect(page.locator('#ml-source-editor')).toBeVisible();
+    const srcLines = await page.locator('#ml-source-editor').evaluate((ta: HTMLTextAreaElement) => ta.value.split('\n').length);
+    await expect(page.locator('#ml-source-gutter .ml-gutter-row')).toHaveCount(srcLines);
+    await page.keyboard.press('Meta+/');
+
+    // 1c. Rich-mode code blocks get line numbers, hideable in settings
+    await writeVfs('/workspace/code.md', '# Code\n\n```js\nconst a = 1;\nconst b = 2;\nconst c = 3;\n```\n');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/code.md' }));
+    const pre = page.locator('.ProseMirror pre.ml-has-lines');
+    await expect(pre).toHaveAttribute('data-line-numbers', '1\n2\n3');
+    const before = () => pre.evaluate(el => getComputedStyle(el, '::before').display);
+    expect(await before()).not.toBe('none');
+    await page.click('#btn-settings');
+    await page.click('[data-cfg-tab="general"]');
+    await page.click('#cfg-toggle-code-lines');
+    await expect(page.locator('#cfg-toggle-code-lines')).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
+    expect(await before()).toBe('none');
+    expect((await page.evaluate(() => JSON.parse(localStorage.getItem('marklite_config')!))).codeBlockLineNumbers).toBe(false);
+
+    // 2. Tree "new file" pre-fills a timestamp name; Enter accepts; same minute -> "-2"; untouched + blur cancels
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    const newFile = async () => {
+      await page.click('#btn-tree-new');
+      await page.locator('#ml-tree-menu .ml-ctx-item', { hasText: /新建文件$/ }).click();
+      return page.locator('.ml-tree-input');
+    };
+    let input = await newFile();
+    await expect(input).toHaveValue('2026-12-15-2330.md');
+    expect(await input.evaluate((el: HTMLInputElement) => el.value.slice(el.selectionStart!, el.selectionEnd!))).toBe('2026-12-15-2330');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-15-2330.md');
+    input = await newFile();
+    await expect(input).toHaveValue('2026-12-15-2330-2.md');
+    await page.locator('.ml-editor-scroller').click({ position: { x: 600, y: 600 } });
+    await expect(page.locator('.ml-tree-input')).toHaveCount(0);
+    expect(Object.keys(await vfs())).not.toContain('/projects/alpha/2026-12-15-2330-2.md');
+    await page.click('#btn-tree-new');
+    await page.locator('#ml-tree-menu .ml-ctx-item', { hasText: /新建文件夹$/ }).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('新建文件夹');
+    await page.keyboard.press('Escape');
+
+    // 2b. "+" creates where the user is: the selected folder, else the open file's folder, else the root
+    const docsDir = page.locator('[data-dir-path="/projects/alpha/docs"]');
+    const menuItem = (re: RegExp) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: re });
+    await docsDir.click();
+    await expect(docsDir).toHaveClass(/selected/);
+    await page.click('#btn-tree-new');
+    await expect(menuItem(/重命名|废纸篓/)).toHaveCount(0); // the toolbar menu only creates
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330.md'); // free inside docs/
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/docs/2026-12-15-2330.md');
+    // Opening a root file drops the folder selection: back to the root
+    await page.locator('[data-file-path="/projects/alpha/README.md"]').click();
+    await expect(docsDir).not.toHaveClass(/selected/);
+    await page.click('#btn-tree-new');
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330-2.md');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/2026-12-15-2330-2.md');
+    // No folder selected, file open inside docs/: creates next to it
+    await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await page.click('#btn-tree-new');
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330-2.md');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/docs/2026-12-15-2330-2.md');
+
+    // 3. Heading-only file: click below the heading -> caret lands in a new paragraph, not the heading
+    await page.locator('[data-file-path="/projects/alpha/2026-12-15-2330.md"]').click();
+    const h1 = await page.locator('.ProseMirror h1').boundingBox();
+    await page.mouse.click(h1!.x + 40, h1!.y + h1!.height + 80);
+    await page.waitForTimeout(1800);
+    // Clicking alone is not an edit: the file is untouched
+    expect((await vfs())['/projects/alpha/2026-12-15-2330.md']).toBe('# 2026-12-15-2330\n\n');
+    await page.keyboard.type('正文');
+    await expect(page.locator('.ProseMirror h1')).toHaveText('2026-12-15-2330');
+    await expect(page.locator('.ProseMirror p').first()).toHaveText('正文');
+    await expect.poll(async () => (await vfs())['/projects/alpha/2026-12-15-2330.md'], { timeout: 4000 }).toBe('# 2026-12-15-2330\n\n正文\n');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('12. Reveal the open file in the tree (⌘⇧J / 定位): expands, scrolls, highlights; explains when it cannot', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    // 40 sibling folders sort before docs/, so its file sits below the fold once revealed
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      for (let i = 1; i <= 40; i++) v[`/projects/alpha/d${String(i).padStart(2, '0')}/x.md`] = '# x\n';
+      v['/projects/alpha/docs/api/deep.md'] = '# Deep\n';
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    const toast = page.locator('#ml-toast');
+    const deepRow = page.locator('#files-list [data-file-path="/projects/alpha/docs/api/deep.md"]');
+
+    // Loose mode (no project): the tree is re-rooted at the file's folder
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/metrics.json' }));
+    await expect(page.locator('#doc-title')).toHaveText('metrics.json');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(page.locator('#files-list [data-file-path="/workspace/metrics.json"]')).toBeInViewport();
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/beta' }));
+    await expect(page.locator('#project-name')).toHaveText('beta');
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+
+    // Open docs/api/deep.md, then collapse docs/, hide the sidebar and leave it on the outline pane
+    await page.click('[data-side-tab="files"]');
+    const docsDir = page.locator('[data-dir-path="/projects/alpha/docs"]');
+    await docsDir.click();
+    await page.locator('[data-dir-path="/projects/alpha/docs/api"]').click();
+    await deepRow.click();
+    await expect(page.locator('#doc-title')).toHaveText('deep.md');
+    await docsDir.click();
+    await expect(deepRow).toHaveCount(0);
+    await page.locator('#files-list').evaluate((el) => { el.scrollTop = 0; });
+    await page.click('[data-side-tab="outline"]');
+    await page.click('#btn-sidebar');
+    await expect(page.locator('#ml-sidebar')).toHaveClass(/collapsed/);
+
+    // ⌘⇧J: sidebar back, files pane, ancestors expanded, row scrolled into view and flashed
+    await page.locator('.ProseMirror').click();
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(page.locator('#ml-sidebar')).not.toHaveClass(/collapsed/);
+    await expect(page.locator('#pane-files')).toBeVisible();
+    await expect(deepRow).toBeInViewport();
+    await expect(deepRow).toHaveClass(/active/);
+    await expect(deepRow).toHaveClass(/ml-reveal-flash/);
+    await expect(deepRow).not.toHaveClass(/ml-reveal-flash/, { timeout: 3000 });
+
+    // The header button does the same; afterwards "+" creates next to the revealed file
+    await page.locator('[data-dir-path="/projects/alpha/d01"]').click();
+    await expect(page.locator('[data-dir-path="/projects/alpha/d01"]')).toHaveClass(/selected/);
+    await docsDir.click();
+    await page.click('#btn-tree-reveal');
+    await expect(deepRow).toBeInViewport();
+    await expect(page.locator('[data-dir-path="/projects/alpha/d01"]')).not.toHaveClass(/selected/);
+
+    // A file that appeared after the tree was first listed (opened from outside) is found too
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      v['/projects/alpha/docs/api/late.md'] = '# Late\n';
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/alpha/docs/api/late.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('late.md');
+    await page.click('#btn-tree-reveal');
+    await expect(page.locator('#files-list [data-file-path="/projects/alpha/docs/api/late.md"]')).toBeInViewport();
+
+    // Cannot reveal: other project's file, hidden folder, unsaved document
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/beta/notes.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('notes.md');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('不在项目「alpha」中，它属于项目「beta」');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/projects/alpha/node_modules/pkg/readme.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('readme.md');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('「node_modules」目录在目录树中被隐藏');
+    await page.click('#btn-new');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('文档尚未保存');
 
     expect(errors).toEqual([]);
   });

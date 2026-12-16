@@ -190,6 +190,22 @@ function renderGeneralGroupedCards(
 
           <div class="ml-mac-row">
             <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">正文代码块显示行号</div>
+              <div class="ml-mac-row-desc">所见即所得模式下的代码块左侧显示行号；JSON / TXT / 代码文件与 Markdown 源码模式始终显示</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${config.codeBlockLineNumbers !== false ? 'true' : 'false'}"
+              class="ml-mac-switch ${config.codeBlockLineNumbers !== false ? 'on' : ''}"
+              id="cfg-toggle-code-lines"
+            >
+              <span class="ml-mac-switch-knob"></span>
+            </button>
+          </div>
+
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
               <div class="ml-mac-row-label">Markdown 划词批注落盘方式</div>
               <div class="ml-mac-row-desc">JSON / TXT / 代码文件始终强制走外部侧存，确保 100% 不污染原文件语法</div>
             </div>
@@ -248,6 +264,12 @@ function renderGeneralGroupedCards(
 
   container.querySelector<HTMLButtonElement>('#cfg-toggle-wrap')?.addEventListener('click', () => {
     config.wordWrap = !config.wordWrap;
+    onChange({ ...config });
+    renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-toggle-code-lines')?.addEventListener('click', () => {
+    config.codeBlockLineNumbers = config.codeBlockLineNumbers === false;
     onChange({ ...config });
     renderSettingsModal(container, config, 'general', callbacks);
   });
@@ -775,6 +797,9 @@ function renderShortcutsAndHistoryCards(
         { label: '全文查找与替换', keys: ['⌘', 'F'] },
         { label: '专注阅读写作模式', keys: ['⌘', '⇧', 'F'] },
         { label: '折叠 / 展开左侧边栏', keys: ['⌘', '⇧', 'L'] },
+        { label: '切换项目', keys: ['⌘', '⇧', 'O'] },
+        { label: '项目全文搜索', keys: ['⌘', '⇧', 'K'] },
+        { label: '在目录树中定位当前文件', keys: ['⌘', '⇧', 'J'] },
         { label: '唤起右侧 AI Copilot', keys: ['⌘', '⇧', 'A'] }
       ]
     },

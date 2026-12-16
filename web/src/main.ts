@@ -75,15 +75,20 @@ import {
   type TabCloseScope,
   type TabSession
 } from './tabs/TabManager';
+import { TextSelection } from '@tiptap/pm/state';
+import { LineGutter } from './editor/LineGutter';
 import {
   baseName,
   initialContentForNewFile,
+  timestampFileName,
+  uniqueEntryName,
   parentDir,
   planCreate,
   planRename,
   planTrash,
   remapPath,
   remapSessionEntry,
+  resolveCreateDir,
   type EntryKind
 } from './projects/FileOps';
 import {
@@ -95,6 +100,7 @@ import {
   emptyWorkspaceSession,
   filterTreeEntries,
   migrateWorkspaceSession,
+  planReveal,
   relativeToRoot,
   removeProject,
   renameProject,
@@ -178,17 +184,21 @@ let currentDirPath: string | null = null;
 let projects: ProjectEntry[] = [];
 const workspace = new WorkspaceSessionStore(emptyWorkspaceSession());
 let expandedDirs = new Set<string>();
+// Folder last clicked in the project tree: where the toolbar's "+" creates (cleared when a file is opened)
+let treeSelectedDir: string | null = null;
 let looseTreeRoot: string | null = null;
 let isSwitchingProject = false;
 const treeChildrenCache = new Map<string, FileEntry[]>();
 let treeRenderSeq = 0;
 /** Inline name editor shown in the tree (P1): create a file/folder inside `dir`, or rename `path`. */
 type TreeEdit =
-  | { kind: 'create'; dir: string; entryKind: EntryKind; draft: string }
+  | { kind: 'create'; dir: string; entryKind: EntryKind; draft: string; initial: string }
   | { kind: 'rename'; path: string; isDir: boolean; draft: string };
 let pendingTreeEdit: TreeEdit | null = null;
 let isHydratingTab = false;
 let isCodeHighlightMode = false;
+/** Transaction meta for the placeholder paragraph appended by a click below the last block. */
+const TRAILING_PARAGRAPH_META = 'mlTrailingParagraph';
 
 let activeStreamId: string | null = null;
 let lastAiOutput = '';
@@ -228,7 +238,10 @@ const btnHtmlOpenBrowser = document.getElementById('btn-html-open-browser') as H
 const dropOverlayEl = document.getElementById('ml-drop-overlay')!;
 const codeWorkspaceEl = document.getElementById('ml-code-workspace')!;
 const codeGutterEl = document.getElementById('ml-code-gutter')!;
+const sourceGutterEl = document.getElementById('ml-source-gutter')!;
 const codeEditor = document.getElementById('ml-code-editor') as HTMLTextAreaElement;
+const codeLineGutter = new LineGutter(codeEditor, codeGutterEl, scrollerEl);
+const sourceLineGutter = new LineGutter(sourceEditor, sourceGutterEl, scrollerEl);
 const codePreviewEl = document.getElementById('ml-code-preview')!;
 const codePreviewBodyEl = document.getElementById('ml-code-preview-body')!;
 const tableBarEl = document.getElementById('ml-table-bar')!;
@@ -296,8 +309,10 @@ const editor = new Editor({
     })
   ],
   content: WELCOME_MD,
-  onUpdate: () => {
+  onUpdate: ({ transaction }) => {
     if (isHydratingTab) return;
+    // Appending the click-to-body placeholder paragraph is not an edit: nothing to save until the user types
+    if (transaction.getMeta(TRAILING_PARAGRAPH_META)) return;
     const tab = tabManager.getActiveTab();
     if (tab.format !== 'markdown' || tab.isSourceMode) return;
     tab.content = getRichEditorBodyMarkdown();
@@ -425,6 +440,7 @@ function mountActiveTabIntoEditors() {
         tableBarEl.classList.add('hidden');
         sourceEditor.classList.remove('hidden');
         sourceEditor.value = serializeFrontmatter(tab.frontmatter, tab.content);
+        sourceLineGutter.update();
       } else {
         sourceEditor.classList.add('hidden');
         editorMount.classList.remove('hidden');
@@ -974,15 +990,14 @@ function resolveLocalImagesInDOM(_dirPath: string | null) {
 // ── Code Workspace (TXT & JSON) Helpers ──
 function applyWordWrapUI() {
   codeEditor.classList.toggle('nowrap', !config.wordWrap);
+  codeLineGutter.update();
   document.getElementById('btn-code-wrap')!.classList.toggle('active', config.wordWrap);
 }
 
 function updateCodeGutterAndValidation(tab: TabSession) {
   const raw = codeEditor.value;
   const lineCount = Math.max(1, raw.split('\n').length);
-  const nums: string[] = [];
-  for (let i = 1; i <= lineCount; i++) nums.push(String(i));
-  codeGutterEl.textContent = nums.join('\n');
+  codeLineGutter.update();
 
   if (tab.format === 'json') {
     const res = validateJsonContent(raw);
@@ -1428,7 +1443,8 @@ function buildTreeEditRow(depth: number, edit: TreeEdit, icon: string): HTMLDivE
   // A re-render detaches this input: only a real focus loss (input still in the DOM) commits
   input.addEventListener('blur', () => {
     window.setTimeout(() => {
-      if (input.isConnected) settle(true);
+      // Clicking away from an untouched default name cancels; anything typed is kept
+      if (input.isConnected) settle(!(edit.kind === 'create' && input.value === edit.initial));
     }, 0);
   });
   return row;
@@ -1459,7 +1475,11 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
       const row = buildTreeRow(depth, open ? '▾' : '▸', `📁 ${e.name}`, e.path);
       row.classList.add('is-dir');
       row.dataset.dirPath = e.path;
-      row.addEventListener('click', () => toggleTreeDir(e.path));
+      row.classList.toggle('selected', e.path === treeSelectedDir);
+      row.addEventListener('click', () => {
+        treeSelectedDir = e.path;
+        toggleTreeDir(e.path);
+      });
       row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: true, isRoot: false }));
       rows.push(row);
       if (open) rows.push(...(await childRows.get(e.path)!));
@@ -1467,7 +1487,10 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
       const row = buildTreeRow(depth, '', `${fileIconFor(e.name)} ${e.name}`, e.path);
       row.dataset.filePath = e.path;
       row.classList.toggle('active', e.path === activePath);
-      row.addEventListener('click', () => void openFileAtPath(e.path));
+      row.addEventListener('click', () => {
+        treeSelectedDir = null;
+        void openFileAtPath(e.path);
+      });
       row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: false, isRoot: false }));
       rows.push(row);
     }
@@ -1539,7 +1562,10 @@ async function refreshFileTree(focusDir?: string | null, opts?: { keepCache?: bo
   if (editInput) {
     editInput.focus();
     // Select the stem only when renaming a file, like Finder
-    const dot = pendingTreeEdit?.kind === 'rename' && !pendingTreeEdit.isDir ? editInput.value.lastIndexOf('.') : -1;
+    const selectStem =
+      (pendingTreeEdit?.kind === 'rename' && !pendingTreeEdit.isDir) ||
+      (pendingTreeEdit?.kind === 'create' && pendingTreeEdit.entryKind === 'file');
+    const dot = selectStem ? editInput.value.lastIndexOf('.') : -1;
     editInput.setSelectionRange(0, dot > 0 ? dot : editInput.value.length);
   }
 }
@@ -1579,8 +1605,8 @@ function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
 
   if (proj) {
     if (target.isDir) {
-      add('📝 新建文件', () => beginTreeCreate(target.path, 'file'));
-      add('📁 新建文件夹', () => beginTreeCreate(target.path, 'dir'));
+      add('📝 新建文件', () => void beginTreeCreate(target.path, 'file'));
+      add('📁 新建文件夹', () => void beginTreeCreate(target.path, 'dir'));
     }
     if (!target.isRoot) {
       add('✎ 重命名', () => beginTreeRename(target.path, target.isDir));
@@ -1611,11 +1637,16 @@ function treeRootTarget(): TreeMenuTarget | null {
   return root ? { path: root, isDir: true, isRoot: true } : null;
 }
 
-function beginTreeCreate(dir: string, entryKind: EntryKind) {
+async function beginTreeCreate(dir: string, entryKind: EntryKind) {
   const proj = activeProject();
   if (!proj) return;
   if (dir !== proj.rootPath) expandedDirs.add(dir);
-  pendingTreeEdit = { kind: 'create', dir, entryKind, draft: '' };
+  // Pre-fill a free default name: a timestamp for files, Finder-style for folders
+  const existing = (await loadTreeChildren(dir)).map(e => e.name);
+  const draft = entryKind === 'file'
+    ? uniqueEntryName(timestampFileName(new Date()), existing, 'file')
+    : uniqueEntryName('新建文件夹', existing, 'dir');
+  pendingTreeEdit = { kind: 'create', dir, entryKind, draft, initial: draft };
   void refreshFileTree(null, { keepCache: true });
 }
 
@@ -1708,6 +1739,7 @@ async function renameTreeEntry(path: string, isDir: boolean, rawName: string): P
     if (key !== workspace.activeKey) workspace.setSession(key, remapSessionEntry(entry, path, plan.path));
   }
   expandedDirs = new Set([...expandedDirs].map(d => remapPath(d, path, plan.path)));
+  if (treeSelectedDir) treeSelectedDir = remapPath(treeSelectedDir, path, plan.path);
   if (currentDirPath) currentDirPath = remapPath(currentDirPath, path, plan.path);
   historyCache.clear(); // history files were migrated natively under the new path keys
 
@@ -1738,6 +1770,7 @@ async function trashTreeEntry(path: string, isDir: boolean) {
   } catch (e) {
     return showToast(errorText(e));
   }
+  if (treeSelectedDir && isPathInside(path, treeSelectedDir)) treeSelectedDir = null;
   for (const t of affected) {
     clearAutoSaveTimer(t.id);
     tabManager.closeTab(t.id);
@@ -1755,10 +1788,59 @@ document.getElementById('files-list')!.addEventListener('contextmenu', (e) => {
 });
 treeNewBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  const target = treeRootTarget();
-  if (!target) return;
+  const proj = activeProject();
+  if (!proj) return;
+  // Create where the user is: the selected folder, else the open file's folder, else the root.
+  // The toolbar menu only creates, so it never offers rename / trash for that folder.
+  const dir = resolveCreateDir(proj.rootPath, treeSelectedDir, tabManager.getActiveTab().filePath ?? null);
   const rect = treeNewBtn.getBoundingClientRect();
-  showTreeMenuAt(rect.left, rect.bottom + 4, target);
+  showTreeMenuAt(rect.left, rect.bottom + 4, { path: dir, isDir: true, isRoot: true });
+});
+
+// ── Reveal the open file in the tree (⌘⇧J / "定位") ──
+function findTreeFileRow(path: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`#files-list [data-file-path="${CSS.escape(path)}"]`);
+}
+
+async function revealActiveFileInTree() {
+  const tab = tabManager.getActiveTab();
+  const proj = activeProject();
+  const filePath = tab.filePath ?? null;
+  if (proj) {
+    const plan = planReveal(proj.rootPath, filePath, projects);
+    if (plan.kind === 'untitled') return showToast('文档尚未保存，无法在目录树中定位');
+    if (plan.kind === 'outside') {
+      return showToast(plan.owner
+        ? `该文件不在项目「${proj.name}」中，它属于项目「${plan.owner.name}」（⌘⇧O 切换项目）`
+        : `该文件不在项目「${proj.name}」中`);
+    }
+    if (plan.kind === 'hidden') return showToast(`该文件所在的「${plan.dirName}」目录在目录树中被隐藏`);
+    plan.expand.forEach(d => expandedDirs.add(d));
+  } else if (!filePath) {
+    return showToast('文档尚未保存，无法在目录树中定位');
+  }
+  const path = filePath!;
+
+  if (sidebarEl.classList.contains('collapsed')) document.getElementById('btn-sidebar')!.click();
+  document.querySelector<HTMLButtonElement>('[data-side-tab="files"]')?.click();
+  treeSelectedDir = null; // "+" now creates next to this file
+
+  // Listings stay fresh without a re-read: opening a file and FS events already refresh the tree
+  if (proj) await refreshFileTree(null, { keepCache: true });
+  else await refreshFileTree(tab.dirPath || parentDir(path), { keepCache: true });
+  const row = findTreeFileRow(path);
+  if (!row) return showToast('目录树中未找到该文件');
+  row.scrollIntoView({ block: 'center' });
+  row.classList.remove('ml-reveal-flash');
+  void row.offsetWidth; // restart the animation on repeated reveals
+  row.classList.add('ml-reveal-flash');
+  window.setTimeout(() => row.classList.remove('ml-reveal-flash'), 1300);
+  scheduleSessionPersist(); // expanded folders are part of the session
+}
+
+document.getElementById('btn-tree-reveal')!.addEventListener('click', (e) => {
+  e.stopPropagation();
+  void revealActiveFileInTree();
 });
 
 // ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
@@ -2291,6 +2373,7 @@ function applyConfigToUI() {
   document.getElementById('sb-model')!.textContent = activeProv ? activeProv.name : '未配置模型';
   updateAnnotationStorageBadge(tabManager.getActiveTab());
   applyWordWrapUI();
+  appEl.classList.toggle('hide-code-lines', config.codeBlockLineNumbers === false);
 
   // Sync Copilot model selector safely
   const sel = document.getElementById('copilot-model-select') as HTMLSelectElement;
@@ -2883,6 +2966,7 @@ function toggleSourceMode() {
     const fullMd = serializeFrontmatter(tab.frontmatter, getRichEditorBodyMarkdown());
     tab.isSourceMode = true;
     sourceEditor.value = fullMd;
+    sourceLineGutter.update();
     frontmatterHost.classList.add('hidden');
     editorMount.classList.add('hidden');
     tableBarEl.classList.add('hidden');
@@ -3362,6 +3446,7 @@ function insertImageMarkdownIntoActiveEditor(relPath: string, altText = 'image')
     const val = sourceEditor.value;
     const mdSyntax = `![${altText}](${relPath})`;
     sourceEditor.value = val.slice(0, start) + mdSyntax + val.slice(end);
+    sourceLineGutter.update();
     const nextCursor = start + mdSyntax.length;
     sourceEditor.setSelectionRange(nextCursor, nextCursor);
     const parsed = extractFrontmatter(sourceEditor.value);
@@ -3474,6 +3559,7 @@ function handleMarkdownPasteEvent(e: ClipboardEvent) {
           const s = sourceEditor.selectionStart || 0;
           const end = sourceEditor.selectionEnd || 0;
           sourceEditor.value = sourceEditor.value.slice(0, s) + plain + sourceEditor.value.slice(end);
+          sourceLineGutter.update();
           sourceEditor.dispatchEvent(new Event('input'));
         }
       }
@@ -3864,6 +3950,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'l' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-sidebar')!.click(); }
   else if (k === 'o' && e.shiftKey) { e.preventDefault(); toggleProjectPop(); }
   else if (k === 'k' && e.shiftKey) { e.preventDefault(); focusProjectSearch(); }
+  else if (k === 'j' && e.shiftKey) { e.preventDefault(); void revealActiveFileInTree(); }
   else if (k === 'a' && e.shiftKey) { e.preventDefault(); document.getElementById('btn-copilot')!.click(); }
   else if (k === 'r' && e.shiftKey) { e.preventDefault(); applyAnnotation('red'); }
   else if (k === 'b' && e.shiftKey) { e.preventDefault(); applyAnnotation('blue'); }
@@ -4128,6 +4215,7 @@ async function switchProject(key: string) {
       void saveProjectRegistry();
     }
     pendingTreeEdit = null;
+    treeSelectedDir = null;
     await hydrateActiveWorkspace();
     mountActiveTabIntoEditors();
     renderProjectBar();
@@ -4353,6 +4441,47 @@ projectSwitchBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   toggleProjectPop();
 });
+
+// ── Click Below the Last Block Enters the Body ──
+// A heading-only document (e.g. a freshly created file) has no paragraph to click into:
+// clicking the empty space under the last block appends one and puts the caret there.
+// The document is only changed on this explicit click, never when a file is opened.
+function placeCaretInTrailingParagraph() {
+  const { state } = editor;
+  const last = state.doc.lastChild;
+  if (last && last.type.name === 'paragraph' && last.content.size === 0) {
+    editor.chain().focus().setTextSelection(state.doc.content.size - 1).run();
+    return;
+  }
+  editor
+    .chain()
+    .focus()
+    .command(({ tr }) => {
+      tr.insert(tr.doc.content.size, state.schema.nodes.paragraph.create());
+      tr.setSelection(TextSelection.create(tr.doc, tr.doc.content.size - 1));
+      tr.setMeta(TRAILING_PARAGRAPH_META, true);
+      return true;
+    })
+    .run();
+}
+
+scrollerEl.addEventListener(
+  'mousedown',
+  (e) => {
+    const tab = tabManager.getActiveTab();
+    if (e.button !== 0 || tab.format !== 'markdown' || tab.isSourceMode) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, a, input, textarea, select, .ml-fm-card, .ml-find-bar, .ml-code-toolbar')) return;
+    const root = editor.view.dom as HTMLElement;
+    const lastBlock = root.lastElementChild as HTMLElement | null;
+    const bottom = (lastBlock ?? root).getBoundingClientRect().bottom;
+    if (e.clientY <= bottom) return; // a click on content keeps ProseMirror's native behaviour
+    e.preventDefault();
+    e.stopPropagation();
+    placeCaretInTrailingParagraph();
+  },
+  true
+);
 
 // ── Project Full-Text Search & FS Auto-Refresh (P2) ──
 const searchInputEl = document.getElementById('project-search-input') as HTMLInputElement;

@@ -8,6 +8,7 @@ import {
   isPathInside,
   migrateWorkspaceSession,
   normalizeRootPath,
+  planReveal,
   relativeToRoot,
   removeProject,
   renameProject,
@@ -278,5 +279,48 @@ describe('ProjectWorkspace · 属性测试', () => {
       }),
       { numRuns: 300 }
     );
+  });
+});
+
+describe('ProjectWorkspace · 在目录树中定位', () => {
+  const proj = (id: string, rootPath: string): ProjectEntry => ({ id, name: id, rootPath, lastOpenedAt: 0, pinned: false });
+  const all = [proj('alpha', '/w/alpha'), proj('beta', '/w/beta'), proj('beta-sub', '/w/beta/sub')];
+
+  it('项目内的文件：返回要展开的祖先目录（由外向内，不含根目录）', () => {
+    expect(planReveal('/w/alpha', '/w/alpha/docs/api/x.md', all)).toEqual({
+      kind: 'ok',
+      expand: ['/w/alpha/docs', '/w/alpha/docs/api']
+    });
+    expect(planReveal('/w/alpha', '/w/alpha/README.md', all)).toEqual({ kind: 'ok', expand: [] });
+  });
+
+  it('未保存的文档无法定位', () => {
+    expect(planReveal('/w/alpha', null, all)).toEqual({ kind: 'untitled' });
+    expect(planReveal('/w/alpha', '', all)).toEqual({ kind: 'untitled' });
+  });
+
+  it('项目外的文件：指出它归属的已登记项目（取最深的根目录），没有则为 null', () => {
+    expect(planReveal('/w/alpha', '/w/beta/sub/y.md', all)).toEqual({ kind: 'outside', owner: all[2] });
+    expect(planReveal('/w/alpha', '/w/beta/y.md', all)).toEqual({ kind: 'outside', owner: all[1] });
+    expect(planReveal('/w/alpha', '/elsewhere/z.md', all)).toEqual({ kind: 'outside', owner: null });
+    // 前缀相同但不是子路径
+    expect(planReveal('/w/alpha', '/w/alpha2/z.md', [])).toEqual({ kind: 'outside', owner: null });
+  });
+
+  it('位于被隐藏目录（node_modules / dist / 点开头）中的文件：指出是哪个目录', () => {
+    expect(planReveal('/w/alpha', '/w/alpha/node_modules/pkg/readme.md', all)).toEqual({ kind: 'hidden', dirName: 'node_modules' });
+    expect(planReveal('/w/alpha', '/w/alpha/docs/.drafts/a.md', all)).toEqual({ kind: 'hidden', dirName: '.drafts' });
+  });
+
+  it('可定位时，展开的目录都在项目根目录之内（性质测试）', () => {
+    const seg = fc.stringMatching(/^[a-z]{1,5}$/);
+    fc.assert(fc.property(fc.array(seg, { minLength: 1, maxLength: 5 }), (segs) => {
+      const plan = planReveal('/w/alpha', `/w/alpha/${segs.join('/')}.md`, all);
+      expect(plan.kind).toBe('ok');
+      if (plan.kind === 'ok') {
+        expect(plan.expand).toHaveLength(segs.length - 1);
+        plan.expand.forEach(d => expect(d.startsWith('/w/alpha/')).toBe(true));
+      }
+    }));
   });
 });
