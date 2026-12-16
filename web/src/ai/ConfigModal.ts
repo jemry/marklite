@@ -1,4 +1,5 @@
 import type { AiPreset, AiProvider, AppConfig } from '../bridge';
+import { GITHUB_REPO_URL } from '../update/UpdateChecker';
 import { escapeHtml } from '../utils/security';
 import { streamChat } from './AiService';
 
@@ -7,6 +8,9 @@ export type SettingsTabId = 'general' | 'providers' | 'presets' | 'shortcuts';
 export interface SettingsModalCallbacks {
   onChange: (next: AppConfig) => void;
   onOpenHistory?: () => void;
+  appVersion?: string;
+  onCheckUpdates?: () => void;
+  onOpenExternal?: (url: string) => void;
 }
 
 let selectedProviderId = '';
@@ -226,6 +230,52 @@ function renderGeneralGroupedCards(
       </section>
 
       <section class="ml-mac-group">
+        <div class="ml-mac-group-title">软件更新</div>
+        <div class="ml-mac-card">
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">启动时自动检查更新</div>
+              <div class="ml-mac-row-desc">启动后静默检查 GitHub Releases 新版本；关闭后仍可随时手动检查</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${config.autoCheckUpdates !== false ? 'true' : 'false'}"
+              class="ml-mac-switch ${config.autoCheckUpdates !== false ? 'on' : ''}"
+              id="cfg-toggle-auto-update"
+            >
+              <span class="ml-mac-switch-knob"></span>
+            </button>
+          </div>
+          ${
+            config.skippedVersion
+              ? `<div class="ml-mac-row">
+                  <div class="ml-mac-row-info">
+                    <div class="ml-mac-row-label">已跳过版本 v${escapeHtml(config.skippedVersion.replace(/^[vV]/, ''))}</div>
+                    <div class="ml-mac-row-desc">自动检查将忽略该版本，发布更高版本时仍会提醒</div>
+                  </div>
+                  <button type="button" class="ml-btn-secondary" id="cfg-clear-skipped-update">恢复提醒</button>
+                </div>`
+              : ''
+          }
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">当前版本 ${callbacks.appVersion ? `v${escapeHtml(callbacks.appVersion.replace(/^[vV]/, ''))}` : 'MarkLite'}</div>
+              <div class="ml-mac-row-desc">自动从 GitHub Releases 检查并下载最新 macOS Universal 安装包</div>
+            </div>
+            <button type="button" class="ml-btn-secondary" id="cfg-check-updates-now">检查更新</button>
+          </div>
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">GitHub 开源仓库</div>
+              <div class="ml-mac-row-desc"><code>${escapeHtml(GITHUB_REPO_URL)}</code></div>
+            </div>
+            <button type="button" class="ml-btn-secondary" id="cfg-open-repo">前往仓库 ↗</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="ml-mac-group">
         <div class="ml-mac-group-title">本地存储与安全隔离</div>
         <div class="ml-mac-card">
           <div class="ml-mac-row">
@@ -272,6 +322,26 @@ function renderGeneralGroupedCards(
     config.codeBlockLineNumbers = config.codeBlockLineNumbers === false;
     onChange({ ...config });
     renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-toggle-auto-update')?.addEventListener('click', () => {
+    config.autoCheckUpdates = config.autoCheckUpdates === false;
+    onChange({ ...config });
+    renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-clear-skipped-update')?.addEventListener('click', () => {
+    config.skippedVersion = '';
+    onChange({ ...config });
+    renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-check-updates-now')?.addEventListener('click', () => {
+    callbacks.onCheckUpdates?.();
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-open-repo')?.addEventListener('click', () => {
+    callbacks.onOpenExternal?.(GITHUB_REPO_URL);
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-pick-ann]').forEach((btn) => {

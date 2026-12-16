@@ -8,6 +8,7 @@ MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT/native/Info.plist" 2>/dev/null || echo '13.0')"
 SWIFT_SOURCES=(
+  "$ROOT/native/Sources/MarkLite/UpdateChecker.swift"
   "$ROOT/native/Sources/MarkLite/WebBridge.swift"
   "$ROOT/native/Sources/MarkLite/MainWindowController.swift"
   "$ROOT/native/Sources/MarkLite/main.swift"

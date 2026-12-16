@@ -31,6 +31,10 @@ export interface AppConfig {
   wordWrap: boolean;
   /** Show line numbers on code blocks in rich (WYSIWYG) Markdown mode */
   codeBlockLineNumbers: boolean;
+  /** Whether to automatically check GitHub Releases for updates on launch */
+  autoCheckUpdates?: boolean;
+  /** Specific version skipped by the user (e.g. "0.3.2"); newer versions will still prompt */
+  skippedVersion?: string;
   providers: AiProvider[];
   presets: AiPreset[];
 }
@@ -41,6 +45,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   activeModelId: 'deepseek',
   wordWrap: true,
   codeBlockLineNumbers: true,
+  autoCheckUpdates: true,
+  skippedVersion: '',
   providers: [
     {
       id: 'deepseek',
@@ -361,6 +367,44 @@ async function browserFallback<T>(action: string, payload: Record<string, unknow
     return { ok: true } as T;
   }
   if (action === 'startDrag' || action === 'confirmCloseWindow') return { ok: true } as T;
+  if (action === 'getAppVersion') {
+    return { version: '0.3.1' } as T;
+  }
+  if (action === 'checkForUpdates') {
+    const winAny = window as unknown as { __mlMockUpdateRelease?: unknown };
+    if (winAny.__mlMockUpdateRelease) {
+      return winAny.__mlMockUpdateRelease as T;
+    }
+    const resp = await fetch('https://api.github.com/repos/wolfsheep/marklite/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' }
+    });
+    if (!resp.ok) throw new Error(`更新服务返回 HTTP ${resp.status}`);
+    const j = (await resp.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const tagName = j.tag_name || 'v0.3.1';
+    const latestVersion = tagName.replace(/^[vV]/, '');
+    const assets = Array.isArray(j.assets) ? j.assets : [];
+    const dmgUrl = assets.find((a) => (a.name || '').toLowerCase().endsWith('.dmg'))?.browser_download_url || '';
+    const zipUrl = assets.find((a) => (a.name || '').toLowerCase().endsWith('.zip'))?.browser_download_url || '';
+    return {
+      currentVersion: '0.3.1',
+      latestVersion,
+      tagName,
+      hasUpdate: latestVersion !== '0.3.1',
+      releaseName: j.name || `MarkLite ${tagName}`,
+      releaseNotes: j.body || '',
+      publishedAt: j.published_at || '',
+      htmlUrl: j.html_url || 'https://github.com/wolfsheep/marklite/releases',
+      dmgUrl,
+      zipUrl
+    } as T;
+  }
   if (action === 'aiStream') {
     const streamId = String(payload.streamId || '');
     const provider = payload.provider as AiProvider;

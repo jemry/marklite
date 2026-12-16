@@ -414,6 +414,41 @@
       </div>
     </div>
 
+    <!-- Update Available Modal -->
+    <div class="ml-modal-backdrop hidden" id="ml-update-modal">
+      <div class="ml-modal ml-update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+        <div class="ml-upd-hd">
+          <div class="ml-upd-hd-left">
+            <span class="ml-upd-badge" aria-hidden="true">↑</span>
+            <div class="ml-upd-hd-copy">
+              <div class="ml-upd-title" id="update-modal-title">发现新版本</div>
+              <div class="ml-upd-sub" id="update-modal-sub"></div>
+            </div>
+          </div>
+          <button type="button" class="ml-upd-close" id="btn-close-update" title="稍后提醒">✕</button>
+        </div>
+
+        <div class="ml-upd-body">
+          <div class="ml-upd-notes" id="update-modal-notes"></div>
+          <div class="ml-upd-meta-row">
+            <span class="ml-upd-install-tip">下载后打开 .dmg 拖入「应用程序」覆盖即可完成升级</span>
+            <button type="button" class="ml-upd-link-btn" id="btn-update-release-page">查看发布页 ↗</button>
+          </div>
+        </div>
+
+        <div class="ml-upd-foot">
+          <div class="ml-upd-foot-left">
+            <button type="button" class="ml-upd-ghost-btn" id="btn-update-never">不再提示</button>
+            <button type="button" class="ml-upd-ghost-btn" id="btn-update-skip">跳过当前版本</button>
+          </div>
+          <div class="ml-upd-foot-right">
+            <button type="button" class="ml-btn-secondary" id="btn-update-later">稍后提醒</button>
+            <button type="button" class="ml-btn-primary" id="btn-update-now">立即更新</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Export Menu Popover -->
     <div class="ml-export-pop hidden" id="ml-export-pop">
       <button class="ml-ctx-item" id="btn-do-export-pdf"><span>📄 导出为 PDF（原生样式还原）</span></button>

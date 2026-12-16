@@ -28,6 +28,14 @@ import {
   type FileEntry
 } from './bridge';
 import {
+  formatReleaseDate,
+  formatReleaseNotesHtml,
+  normalizeVersion,
+  pickUpdateDownloadUrl,
+  shouldPromptUpdate,
+  type UpdateReleaseInfo
+} from './update/UpdateChecker';
+import {
   AnnotationMark,
   buildRevisePrompt,
   clearAnnotationsInSelection,
@@ -266,6 +274,13 @@ const diffReplaceBtn = document.getElementById('btn-diff-replace')!;
 const diffInsertBtn = document.getElementById('btn-diff-insert')!;
 const settingsModalEl = document.getElementById('ml-settings-modal')!;
 const settingsBodyEl = document.getElementById('settings-body')!;
+const updateModalEl = document.getElementById('ml-update-modal')!;
+const updateTitleEl = document.getElementById('update-modal-title')!;
+const updateSubEl = document.getElementById('update-modal-sub')!;
+const updateNotesEl = document.getElementById('update-modal-notes')!;
+let appVersion = '';
+let pendingUpdateRelease: UpdateReleaseInfo | null = null;
+let isCheckingUpdates = false;
 const exportPopEl = document.getElementById('ml-export-pop')!;
 const toastEl = document.getElementById('ml-toast')!;
 const btnSourceEl = document.getElementById('btn-source') as HTMLButtonElement;
@@ -2624,6 +2639,7 @@ function syncPopOpenClass() {
     !exportPopEl.classList.contains('hidden') ||
     !ctxMenuEl.classList.contains('hidden') ||
     !settingsModalEl.classList.contains('hidden') ||
+    !updateModalEl.classList.contains('hidden') ||
     Boolean(histEl && !histEl.classList.contains('hidden'));
   appEl.classList.toggle('pop-open', anyOpen);
   if (anyOpen) {
@@ -3127,9 +3143,96 @@ function renderActiveSettingsPane() {
   });
   renderSettingsModal(settingsBodyEl, config, settingsTab, {
     onChange: (next) => void persistConfig(next),
-    onOpenHistory: () => void openHistoryModal()
+    onOpenHistory: () => void openHistoryModal(),
+    appVersion,
+    onCheckUpdates: () => void checkForUpdates(true),
+    onOpenExternal: (url) => void invokeNative('openExternal', { url })
   });
 }
+
+function closeUpdateModal() {
+  updateModalEl.classList.add('hidden');
+  pendingUpdateRelease = null;
+  syncPopOpenClass();
+}
+
+function openUpdateModal(release: UpdateReleaseInfo) {
+  pendingUpdateRelease = release;
+  const latestVer = normalizeVersion(release.latestVersion) || release.tagName;
+  const currentVer = normalizeVersion(release.currentVersion || appVersion);
+  const dateStr = formatReleaseDate(release.publishedAt);
+  updateTitleEl.textContent = `发现新版本 v${latestVer}`;
+  updateSubEl.textContent = [
+    currentVer ? `当前版本 v${currentVer}` : '',
+    dateStr ? `发布于 ${dateStr}` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  updateNotesEl.innerHTML = formatReleaseNotesHtml(release.releaseNotes);
+  updateModalEl.classList.remove('hidden');
+  syncPopOpenClass();
+}
+
+async function checkForUpdates(manual: boolean) {
+  if (isCheckingUpdates) {
+    if (manual) showToast('正在检查更新…');
+    return;
+  }
+  isCheckingUpdates = true;
+  if (manual) showToast('正在检查新版本…');
+  try {
+    const release = await invokeNative<UpdateReleaseInfo>('checkForUpdates');
+    if (release?.currentVersion) {
+      appVersion = normalizeVersion(release.currentVersion);
+    }
+    if (shouldPromptUpdate(release, config, manual)) {
+      openUpdateModal(release);
+    } else if (manual) {
+      const cur = normalizeVersion(release?.currentVersion || appVersion);
+      showToast(cur ? `当前已是最新版本 (v${cur})` : '当前已是最新版本');
+    }
+  } catch (err) {
+    if (manual) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`检查更新失败：${msg}`);
+    }
+  } finally {
+    isCheckingUpdates = false;
+  }
+}
+
+document.getElementById('btn-close-update')!.addEventListener('click', closeUpdateModal);
+document.getElementById('btn-update-later')!.addEventListener('click', closeUpdateModal);
+updateModalEl.addEventListener('click', (e) => {
+  if (e.target === updateModalEl) closeUpdateModal();
+});
+document.getElementById('btn-update-never')!.addEventListener('click', () => {
+  closeUpdateModal();
+  void persistConfig({ ...config, autoCheckUpdates: false });
+  if (!settingsModalEl.classList.contains('hidden')) renderActiveSettingsPane();
+  showToast('已关闭自动更新提示，可随时在菜单栏或设置中手动检查');
+});
+document.getElementById('btn-update-skip')!.addEventListener('click', () => {
+  const skipped = normalizeVersion(pendingUpdateRelease?.latestVersion || pendingUpdateRelease?.tagName);
+  closeUpdateModal();
+  if (skipped) {
+    void persistConfig({ ...config, skippedVersion: skipped });
+    if (!settingsModalEl.classList.contains('hidden')) renderActiveSettingsPane();
+    showToast(`已跳过 v${skipped}，下次发布更高版本时再提醒`);
+  }
+});
+document.getElementById('btn-update-now')!.addEventListener('click', () => {
+  if (!pendingUpdateRelease) return;
+  const targetUrl = pickUpdateDownloadUrl(pendingUpdateRelease);
+  closeUpdateModal();
+  void invokeNative('openExternal', { url: targetUrl });
+  showToast('已开始下载新版安装包，完成后拖入「应用程序」覆盖即可');
+});
+document.getElementById('btn-update-release-page')!.addEventListener('click', () => {
+  if (!pendingUpdateRelease) return;
+  const url = pendingUpdateRelease.htmlUrl || pickUpdateDownloadUrl(pendingUpdateRelease);
+  void invokeNative('openExternal', { url });
+});
 
 function openSettings() {
   settingsModalEl.classList.remove('hidden');
@@ -3863,6 +3966,11 @@ historyRestoreBtn.addEventListener('click', async () => {
 // ── Global macOS & Multi-Tab Keyboard Shortcuts ──
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (!updateModalEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeUpdateModal();
+      return;
+    }
     if (!settingsModalEl.classList.contains('hidden')) {
       e.preventDefault();
       settingsModalEl.classList.add('hidden');
@@ -4078,6 +4186,7 @@ onNativeEvent('menuAction', (payload) => {
     scheduleSessionPersist();
   } else if (action === 'toggleSource') toggleSourceMode();
   else if (action === 'settings') openSettings();
+  else if (action === 'checkForUpdates') void checkForUpdates(true);
   else if (action === 'exportPDF') document.getElementById('btn-do-export-pdf')!.click();
 });
 
@@ -4689,4 +4798,16 @@ onNativeEvent('fsChanged', (payload) => {
     void refreshFileTree().catch(() => {});
   }
   invokeNative('ready').catch(() => {});
+  invokeNative<{ version?: string }>('getAppVersion')
+    .then((res) => {
+      if (res?.version) appVersion = normalizeVersion(res.version);
+    })
+    .catch(() => {});
+  if (isNative() && config.autoCheckUpdates !== false) {
+    window.setTimeout(() => {
+      if (config.autoCheckUpdates !== false) {
+        void checkForUpdates(false);
+      }
+    }, 3500);
+  }
 })();
