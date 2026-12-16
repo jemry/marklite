@@ -24,6 +24,8 @@ export interface TabSession {
   isWelcome: boolean;
   scrollTop: number;
   selection: { from: number; to: number };
+  /** Created on disk by ⌘N inside a project: trashed on close if the user never wrote anything. */
+  autoCreated?: boolean;
 }
 
 export interface PersistedTabEntry {
@@ -37,6 +39,7 @@ export interface PersistedTabEntry {
   draftFrontmatter?: string | null;
   draftAnnotations?: AnnotationItem[];
   isDirty?: boolean;
+  autoCreated?: boolean;
 }
 
 export interface PersistedSession {
@@ -285,6 +288,7 @@ export class TabManager {
           title: t.title,
           format: t.format,
           isSourceMode: t.isSourceMode,
+          ...(t.autoCreated ? { autoCreated: true } : {}),
           ...(keepDraft
             ? {
                 draftContent: t.content,
@@ -330,7 +334,8 @@ export class TabManager {
       isSourceMode: Boolean(entry.isSourceMode),
       isWelcome: false,
       scrollTop: 0,
-      selection: { from: 0, to: 0 }
+      selection: { from: 0, to: 0 },
+      ...(entry.autoCreated ? { autoCreated: true } : {})
     };
   }
 

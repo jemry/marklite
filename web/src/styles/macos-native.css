@@ -1316,3 +1316,8 @@ html, body {
   .ml-editor-scroller { padding: 12px 24px !important; }
   .ml-editor-container, .ml-code-workspace { max-width: 100% !important; border: 0 !important; }
 }
+
+/* Default directory for ⌘N new files (project tree) */
+.ml-tree-badge { margin-left: auto; padding-left: 6px; font-size: 11px; opacity: 0.75; flex-shrink: 0; }
+.ml-ctx-item.is-note { opacity: 0.6; cursor: default; }
+.ml-ctx-item.is-note:hover { background: transparent; color: inherit; }

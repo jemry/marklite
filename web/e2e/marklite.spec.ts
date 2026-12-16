@@ -933,6 +933,10 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await page.keyboard.press('Meta+Shift+J');
     await expect(page.locator('#pane-files')).toBeVisible();
     await expect(page.locator('#files-list [data-file-path="/workspace/metrics.json"]')).toBeInViewport();
+    // An unsaved draft cannot be revealed (inside a project ⌘N now creates a real file, so check it here)
+    await page.click('#btn-new');
+    await page.keyboard.press('Meta+Shift+J');
+    await expect(toast).toContainText('文档尚未保存');
 
     await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/beta' }));
     await expect(page.locator('#project-name')).toHaveText('beta');
@@ -991,9 +995,111 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await expect(page.locator('#doc-title')).toHaveText('readme.md');
     await page.keyboard.press('Meta+Shift+J');
     await expect(toast).toContainText('「node_modules」目录在目录树中被隐藏');
-    await page.click('#btn-new');
-    await page.keyboard.press('Meta+Shift+J');
-    await expect(toast).toContainText('文档尚未保存');
+
+    expect(errors).toEqual([]);
+  });
+  test('13. New file in a project lands on disk: default directory per project, blank files trashed on close, survives a wiped session', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.clock.setFixedTime(new Date(2026, 11, 16, 11, 30));
+    const vfs = () => page.evaluate(() => JSON.parse(localStorage.getItem('marklite_vfs') || '{}') as Record<string, string>);
+    const registry = () => page.evaluate(() => JSON.parse(localStorage.getItem('marklite_projects') || '{}') as { projects: { rootPath: string; newFileDir?: string }[] });
+    const alphaDir = async () => (await registry()).projects.find(p => p.rootPath === '/projects/alpha')?.newFileDir;
+    const menuItem = (text: string | RegExp) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: text });
+    const toast = page.locator('#ml-toast');
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Loose mode keeps the untitled-draft behaviour: nothing written to disk
+    const before = Object.keys(await vfs()).length;
+    await page.click('#btn-tab-add');
+    await expect(page.locator('#doc-title')).toHaveText('未命名-1.md');
+    expect(Object.keys(await vfs()).length).toBe(before);
+
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+
+    // 1. No default set: ⌘N creates a real file at the project root and opens it
+    await page.click('#btn-tab-add');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130.md');
+    await expect(toast).toContainText('已新建 2026-12-16-1130.md');
+    expect((await vfs())['/projects/alpha/2026-12-16-1130.md']).toBe('# 2026-12-16-1130\n\n');
+
+    // 2. Closing it untouched moves the blank file to the Trash
+    await page.locator('.ml-tab-item.active .ml-tab-close').click();
+    await expect(toast).toContainText('空白文件 2026-12-16-1130.md 已移到废纸篓');
+    expect((await vfs())['/projects/alpha/2026-12-16-1130.md']).toBeUndefined();
+
+    // 3. Set docs/ as the default: badge in the tree, menu shows it is current, root offers reset
+    const docsRow = page.locator('#files-list [data-dir-path="/projects/alpha/docs"]');
+    await docsRow.click({ button: 'right' });
+    await menuItem('设为新建文件默认目录').click();
+    await expect(docsRow.locator('.ml-tree-badge')).toBeVisible();
+    await expect.poll(alphaDir).toBe('docs');
+    await docsRow.click({ button: 'right' });
+    await expect(menuItem('✓ 新建文件默认目录')).toBeDisabled();
+    await expect(menuItem('设为新建文件默认目录')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // 4. ⌘N now lands in docs/; typing is auto-saved; a second file in the same minute gets "-2"
+    await page.keyboard.press('Meta+n');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130.md');
+    await expect(toast).toContainText('已新建 docs/2026-12-16-1130.md');
+    // The caret is placed in the body (tiptap focuses on the next frame)
+    await expect(page.locator('.ProseMirror')).toBeFocused();
+    await page.keyboard.type('x');
+    await expect.poll(async () => (await vfs())['/projects/alpha/docs/2026-12-16-1130.md'], { timeout: 4000 }).toContain('x');
+    await page.click('#btn-tab-add');
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130-2.md');
+
+    // 5. A written file is kept on close (no trash)
+    await page.locator('.ml-tab-item', { hasText: '2026-12-16-1130.md' }).click();
+    await page.locator('.ml-tab-item.active .ml-tab-close').click();
+    expect((await vfs())['/projects/alpha/docs/2026-12-16-1130.md']).toContain('x');
+
+    // 6. Wiping session.json loses nothing: the file and the setting are on disk / in the registry
+    await page.waitForTimeout(600);
+    await page.evaluate(() => localStorage.removeItem('marklite_session'));
+    await page.reload();
+    expect((await vfs())['/projects/alpha/docs/2026-12-16-1130.md']).toContain('x');
+    await expect.poll(alphaDir).toBe('docs');
+
+    // 7. Renaming the default folder follows it; trashing it resets to the root
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await page.click('[data-side-tab="files"]');
+    await docsRow.click({ button: 'right' });
+    await menuItem(/重命名$/).click();
+    await page.locator('.ml-tree-input').fill('inbox');
+    await page.keyboard.press('Enter');
+    const inboxRow = page.locator('#files-list [data-dir-path="/projects/alpha/inbox"]');
+    await expect(inboxRow.locator('.ml-tree-badge')).toBeVisible();
+    await expect.poll(alphaDir).toBe('inbox');
+
+    await inboxRow.click({ button: 'right' });
+    const dlg = page.waitForEvent('dialog');
+    await menuItem('移到废纸篓').click();
+    await (await dlg).accept();
+    await expect(toast).toContainText('⌘N 新建的文件改回项目根目录');
+    await expect.poll(alphaDir).toBeUndefined();
+
+    // 8. A default folder that no longer exists is re-created, level by level
+    await page.evaluate(() => {
+      const r = JSON.parse(localStorage.getItem('marklite_projects') || '{}');
+      r.projects.find((p: { rootPath: string }) => p.rootPath === '/projects/alpha').newFileDir = 'notes/inbox';
+      localStorage.setItem('marklite_projects', JSON.stringify(r));
+    });
+    await page.reload();
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await page.click('#btn-tab-add');
+    await expect(toast).toContainText('已新建 notes/inbox/2026-12-16-1130.md');
+    expect((await vfs())['/projects/alpha/notes/inbox/2026-12-16-1130.md']).toBe('# 2026-12-16-1130\n\n');
+
+    // 9. Other formats from the "＋" menu use their own extension
+    await page.click('#btn-tab-add-menu');
+    await page.locator('[data-new-fmt="json"]').click();
+    await expect(page.locator('#doc-title')).toHaveText('2026-12-16-1130.json');
+    expect((await vfs())['/projects/alpha/notes/inbox/2026-12-16-1130.json']).toBe('{\n  \n}\n');
 
     expect(errors).toEqual([]);
   });

@@ -91,6 +91,16 @@ export function initialContentForNewFile(name: string): string {
   return '';
 }
 
+/**
+ * True when a file created by ⌘N still holds nothing the user wrote: blank, or only its initial content.
+ * Whitespace is ignored so editor normalisation (trailing newlines, JSON indentation) does not count as an edit.
+ */
+export function isUntouchedNewFile(name: string, content: string): boolean {
+  const squash = (s: string) => s.replace(/\s+/g, '');
+  const body = squash(content);
+  return body === '' || body === squash(initialContentForNewFile(name));
+}
+
 /** Rewrite every path in a persisted session after `from` was renamed to `to`. */
 export function remapSessionEntry(entry: ProjectSessionEntry, from: string, to: string): ProjectSessionEntry {
   const remapOpt = (p: string | null) => (p ? remapPath(p, from, to) : p);
@@ -116,8 +126,8 @@ export function remapSessionEntry(entry: ProjectSessionEntry, from: string, to: 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 /** Default name for a new file in the tree: local time `YYYY-MM-DD-HHmm.md` (no spaces or colons, shell friendly). */
-export function timestampFileName(now: Date): string {
-  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.md`;
+export function timestampFileName(now: Date, ext = 'md'): string {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.${ext}`;
 }
 
 /**
