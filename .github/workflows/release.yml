@@ -35,21 +35,27 @@ jobs:
       - name: Package DMG and ZIP
         run: |
           TAG="${GITHUB_REF_NAME}"
+          ARCHS="$(lipo -archs build/MarkLite.app/Contents/MacOS/MarkLite)"
+          echo "Binary architectures: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64" && echo "$ARCHS" | grep -q "x86_64"
+          otool -l -arch arm64 build/MarkLite.app/Contents/MacOS/MarkLite | grep -A 5 LC_BUILD_VERSION
+          otool -l -arch x86_64 build/MarkLite.app/Contents/MacOS/MarkLite | grep -A 5 LC_BUILD_VERSION
+          rm -rf dist_release/dmg_root
           mkdir -p dist_release/dmg_root
           cp -R build/MarkLite.app dist_release/dmg_root/
           ln -s /Applications dist_release/dmg_root/Applications
           hdiutil create -volname "MarkLite ${TAG}" \
             -srcfolder dist_release/dmg_root \
             -ov -format UDZO \
-            "dist_release/MarkLite-${TAG}-macOS-arm64.dmg"
-          ditto -c -k --keepParent build/MarkLite.app "dist_release/MarkLite-${TAG}-macOS-arm64.zip"
+            "dist_release/MarkLite-${TAG}-macOS-universal.dmg"
+          ditto -c -k --keepParent build/MarkLite.app "dist_release/MarkLite-${TAG}-macOS-universal.zip"
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES="## MarkLite ${TAG} (macOS Apple Silicon)
+          NOTES="## MarkLite ${TAG} (macOS Universal · Apple Silicon & Intel, macOS 13+)
 
           - **新增项目工作区**：支持多项目登记与一键切换（⌘⇧O）、按项目隔离标签组、可展开文件树（支持右键新建/重命名/移到废纸篓）、项目全文搜索（⌘⇧K 精确定位）与 FSEvents 文件变动自动刷新
           - 支持多开标签页（会话自动恢复）、多格式分流（Markdown / JSON 校验格式化 / TXT / 代码高亮 / HTML 零权限沙箱预览）
@@ -60,12 +66,12 @@ jobs:
           \`\`\`"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
-              "dist_release/MarkLite-${TAG}-macOS-arm64.dmg" \
-              "dist_release/MarkLite-${TAG}-macOS-arm64.zip" --clobber
+              "dist_release/MarkLite-${TAG}-macOS-universal.dmg" \
+              "dist_release/MarkLite-${TAG}-macOS-universal.zip" --clobber
           else
             gh release create "${TAG}" \
-              "dist_release/MarkLite-${TAG}-macOS-arm64.dmg" \
-              "dist_release/MarkLite-${TAG}-macOS-arm64.zip" \
+              "dist_release/MarkLite-${TAG}-macOS-universal.dmg" \
+              "dist_release/MarkLite-${TAG}-macOS-universal.zip" \
               --title "MarkLite ${TAG}" \
               --notes "${NOTES}"
           fi

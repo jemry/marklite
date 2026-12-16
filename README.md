@@ -94,7 +94,7 @@
 
 ## 下载与安装（macOS 13+，无需本地编译）
 
-1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.3.0-macOS-arm64.dmg`（或 `.zip`）；
+1. 前往 [**Releases 页面**](https://github.com/wolfsheep/marklite/releases/latest) 下载 `MarkLite-v0.3.0-macOS-universal.dmg`（或 `.zip`，Apple Silicon & Intel 通用）；
 2. 打开 `.dmg`，将 `MarkLite.app` 拖入 `Applications` 文件夹；
 3. **首次打开解除 macOS 隔离提示**（因采用开源免费自签名，只需在终端执行一次）：
    ```bash

@@ -30,14 +30,18 @@ echo "   ✓ 单元测试全部通过"
 
 echo "🦅 [5/5] Swift 原生层语法校验..."
 if command -v swiftc >/dev/null 2>&1; then
-  swiftc -typecheck -parse-as-library \
-    -framework AppKit \
-    -framework WebKit \
-    -framework UniformTypeIdentifiers \
-    "$ROOT/native/Sources/MarkLite/WebBridge.swift" \
-    "$ROOT/native/Sources/MarkLite/MainWindowController.swift" \
-    "$ROOT/native/Sources/MarkLite/main.swift"
-  echo "   ✓ Swift 语法检查通过"
+  MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT/native/Info.plist" 2>/dev/null || echo '13.0')"
+  for ARCH in arm64 x86_64; do
+    swiftc -typecheck -parse-as-library \
+      -target "${ARCH}-apple-macos${MIN_MACOS}" \
+      -framework AppKit \
+      -framework WebKit \
+      -framework UniformTypeIdentifiers \
+      "$ROOT/native/Sources/MarkLite/WebBridge.swift" \
+      "$ROOT/native/Sources/MarkLite/MainWindowController.swift" \
+      "$ROOT/native/Sources/MarkLite/main.swift"
+  done
+  echo "   ✓ Swift 语法检查通过 (arm64 + x86_64, macOS ${MIN_MACOS}+)"
 else
   echo "   ⚠ 非 macOS 环境，跳过 swiftc 检查"
 fi
