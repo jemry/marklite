@@ -74,6 +74,38 @@ export function ancestorDirsWithin(root: string, dir: string): string[] {
   return out;
 }
 
+export type RevealPlan =
+  | { kind: 'ok'; expand: string[] }
+  | { kind: 'untitled' }
+  | { kind: 'outside'; owner: ProjectEntry | null }
+  | { kind: 'hidden'; dirName: string };
+
+/**
+ * How to reveal the open file in the project tree: the folders to expand (outermost first, root excluded),
+ * or why it cannot be shown — not saved yet, outside the project (naming the registered project that
+ * holds it, deepest root wins), or under a folder the tree hides (same rule as filterTreeEntries).
+ */
+export function planReveal(root: string, filePath: string | null | undefined, projects: ProjectEntry[]): RevealPlan {
+  if (!filePath) return { kind: 'untitled' };
+  const rel = relativeToRoot(root, filePath);
+  if (rel === null || rel === '') {
+    const owners = projects.filter(p => isPathInside(p.rootPath, filePath) && normalizeRootPath(p.rootPath) !== normalizeRootPath(filePath));
+    owners.sort((a, b) => normalizeRootPath(b.rootPath).length - normalizeRootPath(a.rootPath).length);
+    return { kind: 'outside', owner: owners[0] ?? null };
+  }
+  const dirSegs = rel.split('/').slice(0, -1);
+  const hidden = dirSegs.find(seg => IGNORED_DIR_NAMES.has(seg) || seg.startsWith('.'));
+  if (hidden) return { kind: 'hidden', dirName: hidden };
+  const base = normalizeRootPath(root) === '/' ? '' : normalizeRootPath(root);
+  const expand: string[] = [];
+  let acc = base;
+  for (const seg of dirSegs) {
+    acc = `${acc}/${seg}`;
+    expand.push(acc);
+  }
+  return { kind: 'ok', expand };
+}
+
 /** Directories first (minus ignored names), then editable files; each group in natural name order. */
 export function filterTreeEntries(entries: FileEntry[], isEditable: (name: string) => boolean): FileEntry[] {
   const cmp = (a: FileEntry, b: FileEntry) => a.name.localeCompare(b.name, undefined, { numeric: true });

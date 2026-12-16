@@ -29,6 +29,8 @@ export interface AppConfig {
   annotationStorage: 'inline_comment' | 'sidecar';
   activeModelId: string;
   wordWrap: boolean;
+  /** Show line numbers on code blocks in rich (WYSIWYG) Markdown mode */
+  codeBlockLineNumbers: boolean;
   providers: AiProvider[];
   presets: AiPreset[];
 }
@@ -38,6 +40,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   annotationStorage: 'inline_comment',
   activeModelId: 'deepseek',
   wordWrap: true,
+  codeBlockLineNumbers: true,
   providers: [
     {
       id: 'deepseek',

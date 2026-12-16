@@ -10,6 +10,9 @@ import {
   planTrash,
   remapPath,
   remapSessionEntry,
+  resolveCreateDir,
+  timestampFileName,
+  uniqueEntryName,
   validateEntryName
 } from '../FileOps';
 import type { ProjectSessionEntry } from '../ProjectWorkspace';
@@ -167,5 +170,58 @@ describe('FileOps · 会话路径重映射', () => {
       title: 'b.json',
       format: 'json'
     });
+  });
+});
+
+
+describe('FileOps · 默认文件名', () => {
+  it('时间戳格式 YYYY-MM-DD-HHmm.md，按本地时间补零', () => {
+    expect(timestampFileName(new Date(2026, 0, 5, 9, 7))).toBe('2026-01-05-0907.md');
+    expect(timestampFileName(new Date(2026, 11, 15, 23, 30))).toBe('2026-12-15-2330.md');
+  });
+
+  it('文件重名时追加 -2、-3，保留扩展名；比较不区分大小写（APFS）', () => {
+    expect(uniqueEntryName('a.md', ['b.md'], 'file')).toBe('a.md');
+    expect(uniqueEntryName('a.md', ['A.md'], 'file')).toBe('a-2.md');
+    expect(uniqueEntryName('a.md', ['a.md', 'a-2.md'], 'file')).toBe('a-3.md');
+    expect(uniqueEntryName('README', ['README'], 'file')).toBe('README-2');
+  });
+
+  it('文件夹重名时按 Finder 习惯追加「 2」', () => {
+    expect(uniqueEntryName('新建文件夹', [], 'dir')).toBe('新建文件夹');
+    expect(uniqueEntryName('新建文件夹', ['新建文件夹', '新建文件夹 2'], 'dir')).toBe('新建文件夹 3');
+  });
+});
+
+describe('FileOps · 工具栏新建的目标目录', () => {
+  const root = '/w/p';
+
+  it('选中了文件夹：建在该文件夹里', () => {
+    expect(resolveCreateDir(root, '/w/p/notes', '/w/p/a.md')).toBe('/w/p/notes');
+  });
+
+  it('没有选中文件夹：建在当前文件所在的文件夹', () => {
+    expect(resolveCreateDir(root, null, '/w/p/notes/sub/x.md')).toBe('/w/p/notes/sub');
+    expect(resolveCreateDir(root, null, '/w/p/a.md')).toBe('/w/p');
+  });
+
+  it('选中的文件夹或当前文件不在项目内时，退回项目根目录', () => {
+    expect(resolveCreateDir(root, '/w/other', null)).toBe('/w/p');
+    expect(resolveCreateDir(root, null, '/w/other/x.md')).toBe('/w/p');
+    expect(resolveCreateDir(root, null, null)).toBe('/w/p');
+    // 前缀相同但不是子目录
+    expect(resolveCreateDir(root, '/w/p2', '/w/p2/x.md')).toBe('/w/p');
+  });
+
+  it('结果总在项目根目录之内（性质测试）', () => {
+    const seg = fc.stringMatching(/^[a-z0-9]{1,6}$/);
+    fc.assert(fc.property(
+      fc.option(fc.array(seg, { maxLength: 3 }).map(a => '/' + ['w', ...a].join('/'))),
+      fc.option(fc.array(seg, { minLength: 1, maxLength: 4 }).map(a => '/' + ['w', ...a].join('/'))),
+      (dir, file) => {
+        const out = resolveCreateDir(root, dir, file);
+        expect(out === root || out.startsWith(root + '/')).toBe(true);
+      }
+    ));
   });
 });
