@@ -335,3 +335,16 @@ export function clearProjectNewFileDirUnder(project: ProjectEntry, removedPath: 
   if (!normalizeNewFileDir(project.newFileDir)) return project;
   return isPathInside(removedPath, resolveNewFileDir(project)) ? withoutNewFileDir(project) : project;
 }
+
+/**
+ * Tree order with the default new-file directory first among its siblings. When it is nested,
+ * each folder on the way down from the root is lifted too, so the path to it sits at the top.
+ * Everything else keeps its order; same array when nothing moves.
+ */
+export function pinNewFileDirFirst<T extends { path: string; isDir: boolean }>(entries: T[], project: ProjectEntry): T[] {
+  if (!normalizeNewFileDir(project.newFileDir)) return entries;
+  const chain = new Set(ancestorDirsWithin(project.rootPath, resolveNewFileDir(project)));
+  const idx = entries.findIndex(e => e.isDir && chain.has(normalizeRootPath(e.path)));
+  if (idx <= 0) return entries;
+  return [entries[idx], ...entries.slice(0, idx), ...entries.slice(idx + 1)];
+}

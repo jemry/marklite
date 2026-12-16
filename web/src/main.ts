@@ -98,6 +98,7 @@ import {
   WorkspaceSessionStore,
   ancestorDirsWithin,
   clearProjectNewFileDirUnder,
+  pinNewFileDirFirst,
   isPathInside,
   emptyWorkspaceSession,
   filterTreeEntries,
@@ -1388,9 +1389,11 @@ function buildTreeEditRow(depth: number, edit: TreeEdit, icon: string): HTMLDivE
 }
 
 async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]> {
-  const entries = await loadTreeChildren(dir);
-  const activePath = tabManager.getActiveTab().filePath;
   const proj = activeProject();
+  const listed = await loadTreeChildren(dir);
+  // The default new-file folder (and the folders leading to it) sit at the top of their level
+  const entries = proj ? pinNewFileDirFirst(listed, proj) : listed;
+  const activePath = tabManager.getActiveTab().filePath;
   const newFileDir = proj?.newFileDir ? resolveNewFileDir(proj) : null;
   // Load expanded sibling directories in parallel, then assemble in display order
   const childRows = new Map<string, Promise<HTMLElement[]>>();

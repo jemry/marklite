@@ -3,6 +3,7 @@ import fc from 'fast-check';
 
 import {
   clearProjectNewFileDirUnder,
+  pinNewFileDirFirst,
   isPathInside,
   normalizeNewFileDir,
   remapProjectNewFileDir,
@@ -197,5 +198,35 @@ describe('关闭最后一个标签后的占位', () => {
     expect(r.active.content).toContain('欢迎');
     // An untouched welcome tab is not persisted, so nothing lives only in session.json
     expect(mgr.toPersistedSession(null).tabs).toEqual([]);
+  });
+});
+
+describe('默认新建目录 · 在目录树中置顶', () => {
+  const e = (name: string, isDir = true) => ({ name, path: `/w/proj/${name}`, isDir });
+  const names = (list: { name: string }[]) => list.map(x => x.name);
+
+  it('未设置时顺序不变', () => {
+    const list = [e('archive'), e('docs'), e('a.md', false)];
+    expect(pinNewFileDirFirst(list, proj())).toBe(list);
+  });
+
+  it('默认目录排到同级第一，其余保持原顺序', () => {
+    const list = [e('archive'), e('docs'), e('inbox'), e('zeta'), e('a.md', false)];
+    expect(names(pinNewFileDirFirst(list, proj({ newFileDir: 'inbox' })))).toEqual(['inbox', 'archive', 'docs', 'zeta', 'a.md']);
+  });
+
+  it('嵌套的默认目录：沿途各级上级目录也在各自层级置顶', () => {
+    const p = proj({ newFileDir: 'notes/inbox' });
+    expect(names(pinNewFileDirFirst([e('archive'), e('notes'), e('zeta')], p))).toEqual(['notes', 'archive', 'zeta']);
+    const sub = [
+      { name: 'a-sub', path: '/w/proj/notes/a-sub', isDir: true },
+      { name: 'inbox', path: '/w/proj/notes/inbox', isDir: true }
+    ];
+    expect(names(pinNewFileDirFirst(sub, p))).toEqual(['inbox', 'a-sub']);
+  });
+
+  it('同名文件、同前缀目录不受影响', () => {
+    const list = [e('archive'), e('inbox2'), e('inbox', false)];
+    expect(names(pinNewFileDirFirst(list, proj({ newFileDir: 'inbox' })))).toEqual(['archive', 'inbox2', 'inbox']);
   });
 });

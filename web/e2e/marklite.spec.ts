@@ -1189,4 +1189,45 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+  test('15. The default new-file folder (and folders leading to it) is pinned to the top of the project tree', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const menuItem = (text: string) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: text });
+    const dirOrder = () => page.locator('#files-list [data-dir-path]').evaluateAll(els => els.map(e => (e as HTMLElement).dataset.dirPath!.replace('/projects/alpha/', '')));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      Object.assign(v, {
+        '/projects/alpha/archive/a.md': '# a\n',
+        '/projects/alpha/notes/a-sub/x.md': '# x\n',
+        '/projects/alpha/notes/inbox/y.md': '# y\n',
+        '/projects/alpha/zeta/z.md': '# z\n'
+      });
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    });
+    await page.evaluate(() => window.__mlEvent?.('openFolder', { path: '/projects/alpha' }));
+    await expect(page.locator('#project-name')).toHaveText('alpha');
+    expect(await dirOrder()).toEqual(['archive', 'docs', 'notes', 'zeta']);
+
+    // Nested default: notes/ rises to the top of the root, inbox/ to the top of notes/
+    await page.locator('[data-dir-path="/projects/alpha/notes"]').click();
+    await page.locator('[data-dir-path="/projects/alpha/notes/inbox"]').click({ button: 'right' });
+    await menuItem('设为新建文件默认目录').click();
+    await expect.poll(dirOrder).toEqual(['notes', 'notes/inbox', 'notes/a-sub', 'archive', 'docs', 'zeta']);
+
+    // Moving the default elsewhere re-sorts immediately; the old folders return to name order
+    await page.locator('[data-dir-path="/projects/alpha/zeta"]').click({ button: 'right' });
+    await menuItem('设为新建文件默认目录').click();
+    await expect.poll(dirOrder).toEqual(['zeta', 'archive', 'docs', 'notes', 'notes/a-sub', 'notes/inbox']);
+
+    // Back to the root: plain name order
+    const listBox = (await page.locator('#files-list').boundingBox())!;
+    await page.locator('#files-list').click({ button: 'right', position: { x: 20, y: listBox.height - 10 } });
+    await menuItem('恢复为根目录新建').click();
+    await expect.poll(dirOrder).toEqual(['archive', 'docs', 'notes', 'notes/a-sub', 'notes/inbox', 'zeta']);
+
+    expect(errors).toEqual([]);
+  });
 });
