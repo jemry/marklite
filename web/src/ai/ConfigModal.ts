@@ -210,6 +210,22 @@ function renderGeneralGroupedCards(
 
           <div class="ml-mac-row">
             <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">显示文档时间</div>
+              <div class="ml-mac-row-desc">标题栏显示当前文件的创建时间与修改时间（取自文件系统，不写入文件）；未保存的草稿不显示</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${config.showDocTimes !== false ? 'true' : 'false'}"
+              class="ml-mac-switch ${config.showDocTimes !== false ? 'on' : ''}"
+              id="cfg-toggle-doc-times"
+            >
+              <span class="ml-mac-switch-knob"></span>
+            </button>
+          </div>
+
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
               <div class="ml-mac-row-label">Markdown 划词批注落盘方式</div>
               <div class="ml-mac-row-desc">JSON / TXT / 代码文件始终强制走外部侧存，确保 100% 不污染原文件语法</div>
             </div>
@@ -320,6 +336,12 @@ function renderGeneralGroupedCards(
 
   container.querySelector<HTMLButtonElement>('#cfg-toggle-code-lines')?.addEventListener('click', () => {
     config.codeBlockLineNumbers = config.codeBlockLineNumbers === false;
+    onChange({ ...config });
+    renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-toggle-doc-times')?.addEventListener('click', () => {
+    config.showDocTimes = config.showDocTimes === false;
     onChange({ ...config });
     renderSettingsModal(container, config, 'general', callbacks);
   });
