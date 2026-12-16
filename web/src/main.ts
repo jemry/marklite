@@ -72,6 +72,7 @@ import {
 import {
   TabManager,
   type PersistedTabEntry,
+  type TabCloseScope,
   type TabSession
 } from './tabs/TabManager';
 import {
@@ -209,6 +210,7 @@ const docTitleEl = document.getElementById('doc-title')!;
 const copyPathBtnEl = document.getElementById('btn-copy-path')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
 const tabsListEl = document.getElementById('ml-tabs-list')!;
+const tabMenuEl = document.getElementById('ml-tab-menu')!;
 const newTabPopEl = document.getElementById('ml-new-tab-pop')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
@@ -528,6 +530,8 @@ function updateAnnotationStorageBadge(tab: TabSession) {
   }
 }
 
+let tabMenuTargetId: string | null = null;
+
 function renderTabBar() {
   const tabs = tabManager.getTabs();
   const active = tabManager.getActiveTab();
@@ -536,7 +540,7 @@ function renderTabBar() {
   tabs.forEach((t, idx) => {
     const meta = formatBadgeMeta(t.format, t.filePath || t.title);
     const btn = document.createElement('div');
-    btn.className = `ml-tab-item ${t.id === active.id ? 'active' : ''}`;
+    btn.className = `ml-tab-item${t.id === active.id ? ' active' : ''}${t.id === tabMenuTargetId ? ' ctx-target' : ''}`;
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', t.id === active.id ? 'true' : 'false');
     btn.dataset.tabId = t.id;
@@ -585,11 +589,140 @@ function renderTabBar() {
       switchToTab(t.id);
     });
 
+    btn.addEventListener('contextmenu', (e) => openTabMenu(e, t.id));
+
     tabsListEl.appendChild(btn);
   });
 
   document.getElementById('sb-tabs-count')!.textContent = `${tabs.length} 个标签`;
 }
+
+function closeTabMenu() {
+  if (tabMenuEl.classList.contains('hidden') && !tabMenuTargetId) return;
+  tabMenuEl.classList.add('hidden');
+  tabMenuTargetId = null;
+  tabsListEl.querySelectorAll('.ml-tab-item.ctx-target').forEach(el => el.classList.remove('ctx-target'));
+  syncPopOpenClass();
+}
+
+function showTabMenuAt(x: number, y: number, tabId: string) {
+  const tabs = tabManager.getTabs();
+  const idx = tabs.findIndex(t => t.id === tabId);
+  if (idx < 0) return;
+  const target = tabs[idx];
+  const active = tabManager.getActiveTab();
+
+  ctxMenuEl.classList.add('hidden');
+  treeMenuEl.classList.add('hidden');
+  newTabPopEl.classList.add('hidden');
+  projectPopEl.classList.add('hidden');
+  exportPopEl.classList.add('hidden');
+
+  tabMenuTargetId = tabId;
+  tabsListEl.querySelectorAll<HTMLElement>('.ml-tab-item').forEach((el) => {
+    el.classList.toggle('ctx-target', el.dataset.tabId === tabId);
+  });
+
+  const items: HTMLElement[] = [];
+  const add = (
+    label: string,
+    run: () => void,
+    opts?: { kbd?: string; disabled?: boolean; defer?: boolean; actionId?: string }
+  ) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ml-ctx-item';
+    if (opts?.actionId) btn.dataset.tabAction = opts.actionId;
+    if (opts?.disabled) btn.disabled = true;
+
+    const span = document.createElement('span');
+    span.textContent = label;
+    btn.appendChild(span);
+
+    if (opts?.kbd) {
+      const kbd = document.createElement('kbd');
+      kbd.textContent = opts.kbd;
+      btn.appendChild(kbd);
+    }
+
+    if (!opts?.disabled) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeTabMenu();
+        if (opts?.defer) {
+          window.requestAnimationFrame(() => window.setTimeout(run, 0));
+        } else {
+          run();
+        }
+      });
+    }
+    items.push(btn);
+  };
+  const divider = () => items.push(Object.assign(document.createElement('div'), { className: 'ml-ctx-div' }));
+
+  const hasOthers = tabs.length > 1;
+  const hasRight = idx < tabs.length - 1;
+  const hasLeft = idx > 0;
+  const canCloseAll = tabs.length > 1 || Boolean(target.filePath) || target.isDirty;
+
+  add('关闭当前标签', () => void requestCloseTabsByScope(target.id, 'self'), {
+    kbd: target.id === active.id ? '⌘W' : undefined,
+    defer: true,
+    actionId: 'close-self'
+  });
+  add('关闭其他标签', () => void requestCloseTabsByScope(target.id, 'others'), {
+    disabled: !hasOthers,
+    defer: true,
+    actionId: 'close-others'
+  });
+  add('关闭右侧标签', () => void requestCloseTabsByScope(target.id, 'right'), {
+    disabled: !hasRight,
+    defer: true,
+    actionId: 'close-right'
+  });
+  add('关闭左侧标签', () => void requestCloseTabsByScope(target.id, 'left'), {
+    disabled: !hasLeft,
+    defer: true,
+    actionId: 'close-left'
+  });
+  add('关闭全部标签', () => void requestCloseTabsByScope(target.id, 'all'), {
+    disabled: !canCloseAll,
+    defer: true,
+    actionId: 'close-all'
+  });
+
+  divider();
+  add('在右侧新建标签', () => createNewDocumentTab('markdown', target.id), {
+    actionId: 'new-right'
+  });
+
+  if (target.filePath) {
+    const filePath = target.filePath;
+    divider();
+    add('在 Finder 中显示', () => void invokeNative('revealInFinder', { path: filePath }).catch(() => {}), {
+      actionId: 'reveal-finder'
+    });
+    add('复制路径', () => void copyTextWithFeedback(filePath, '已复制路径'), {
+      actionId: 'copy-path'
+    });
+  }
+
+  tabMenuEl.replaceChildren(...items);
+  tabMenuEl.classList.remove('hidden');
+  const w = tabMenuEl.offsetWidth || 190;
+  const h = tabMenuEl.offsetHeight || 210;
+  tabMenuEl.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
+  tabMenuEl.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  syncPopOpenClass();
+}
+
+function openTabMenu(e: MouseEvent, tabId: string) {
+  e.preventDefault();
+  e.stopPropagation();
+  showTabMenuAt(e.clientX, e.clientY, tabId);
+}
+
+tabMenuEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function switchToTab(tabId: string) {
   const current = tabManager.getActiveTab();
@@ -604,27 +737,53 @@ function switchToTab(tabId: string) {
   scheduleSessionPersist();
 }
 
-async function requestCloseTab(tabId: string) {
-  if (tabId === tabManager.getActiveTab().id) {
-    captureActiveTabSnapshot();
-  }
-  const target = tabManager.getTabById(tabId);
-  if (!target) return;
+async function requestCloseTabsByScope(targetTabId: string, scope: TabCloseScope) {
+  captureActiveTabSnapshot();
+  const candidates = tabManager.getTabsToClose(targetTabId, scope);
+  if (candidates.length === 0) return;
 
-  if (target.isDirty) {
-    if (target.filePath) {
-      // Disk-backed file: flush cleanly unless JSON is currently mid-edit invalid and user prefers discard
-      await saveTabToDisk(target, true);
-    } else if (!target.isWelcome) {
-      const shouldDiscard = window.confirm(`标签「${target.title}」尚未保存，确定放弃更改并关闭吗？`);
-      if (!shouldDiscard) return;
+  const unsavedDrafts = candidates.filter(t => t.isDirty && !t.filePath && !t.isWelcome);
+  if (unsavedDrafts.length === 1) {
+    const shouldDiscard = window.confirm(`标签「${unsavedDrafts[0].title}」尚未保存，确定放弃更改并关闭吗？`);
+    if (!shouldDiscard) return;
+  } else if (unsavedDrafts.length > 1) {
+    const names = unsavedDrafts.slice(0, 3).map(t => `「${t.title}」`).join('、');
+    const suffix = unsavedDrafts.length > 3 ? ` 等 ${unsavedDrafts.length} 个标签` : '';
+    const shouldDiscard = window.confirm(`标签 ${names}${suffix} 尚未保存，确定放弃更改并关闭吗？`);
+    if (!shouldDiscard) return;
+  }
+
+  for (const t of candidates) {
+    if (t.isDirty && t.filePath) {
+      if (t.format === 'json' && !validateJsonContent(t.content).valid) {
+        const discardInvalid = window.confirm(`JSON 标签「${t.title}」存在语法错误无法自动保存，确定放弃未保存修改并关闭吗？`);
+        if (!discardInvalid) return;
+      } else {
+        await saveTabToDisk(t, true);
+      }
     }
   }
 
-  clearAutoSaveTimer(target.id);
-  tabManager.closeTab(tabId);
-  mountActiveTabIntoEditors();
+  const prevActiveId = tabManager.getActiveTab().id;
+  for (const t of candidates) {
+    clearAutoSaveTimer(t.id);
+  }
+  const preferredActiveId = scope === 'self' || scope === 'all' ? undefined : targetTabId;
+  const { active, wasLastTab } = tabManager.closeTabs(
+    candidates.map(t => t.id),
+    preferredActiveId
+  );
+
+  if (wasLastTab || active.id !== prevActiveId) {
+    mountActiveTabIntoEditors();
+  } else {
+    renderTabBar();
+  }
   scheduleSessionPersist();
+}
+
+async function requestCloseTab(tabId: string) {
+  await requestCloseTabsByScope(tabId, 'self');
 }
 
 function syncFrontmatterUI(tab: TabSession) {
@@ -1400,6 +1559,8 @@ function closeTreeMenu() {
 }
 
 function showTreeMenuAt(x: number, y: number, target: TreeMenuTarget) {
+  closeTabMenu();
+  ctxMenuEl.classList.add('hidden');
   const proj = activeProject();
   const items: HTMLElement[] = [];
   const add = (label: string, run: () => void, danger = false) => {
@@ -2323,6 +2484,8 @@ ctxCopyAllBtn.addEventListener('click', () => {
 // Context menu on right-click across Markdown WYSIWYG, Markdown Source, and TXT/JSON/Code Editor
 function showEditorContextMenu(e: MouseEvent) {
   e.preventDefault();
+  closeTabMenu();
+  treeMenuEl.classList.add('hidden');
   if (pendingTextareaRightClickSel) {
     const { ta, start, end } = pendingTextareaRightClickSel;
     pendingTextareaRightClickSel = null;
@@ -2339,11 +2502,19 @@ function showEditorContextMenu(e: MouseEvent) {
   ctxMenuEl.style.left = `${Math.max(8, x)}px`;
   ctxMenuEl.style.top = `${Math.max(8, y)}px`;
   ctxMenuEl.classList.remove('hidden');
+  syncPopOpenClass();
 }
 
 editorMount.addEventListener('contextmenu', showEditorContextMenu);
 sourceEditor.addEventListener('contextmenu', showEditorContextMenu);
 codeWorkspaceEl.addEventListener('contextmenu', showEditorContextMenu);
+
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target as HTMLElement;
+  if (!t.closest('.ml-tab-item') && !t.closest('#ml-tab-menu')) {
+    closeTabMenu();
+  }
+});
 
 document.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
@@ -2352,6 +2523,7 @@ document.addEventListener('click', (e) => {
   if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
   if (!t.closest('#ml-project-pop') && !t.closest('#btn-project-switch')) projectPopEl.classList.add('hidden');
   if (!t.closest('#ml-tree-menu') && !t.closest('#btn-tree-new')) treeMenuEl.classList.add('hidden');
+  if (!t.closest('#ml-tab-menu')) closeTabMenu();
   if (!t.closest('#ml-ann-composer') && !t.closest('#ml-ctx-menu')) {
     composerEl.classList.add('hidden');
     composerState = null;
@@ -2365,6 +2537,7 @@ function syncPopOpenClass() {
     !newTabPopEl.classList.contains('hidden') ||
     !projectPopEl.classList.contains('hidden') ||
     !treeMenuEl.classList.contains('hidden') ||
+    !tabMenuEl.classList.contains('hidden') ||
     !exportPopEl.classList.contains('hidden') ||
     !ctxMenuEl.classList.contains('hidden') ||
     !settingsModalEl.classList.contains('hidden') ||
@@ -2511,13 +2684,18 @@ document.getElementById('sb-ann-mode')!.addEventListener('click', () => {
 });
 
 // ── New Tab & File Toolbar Actions ──
-function createNewDocumentTab(format: DocFormat = 'markdown') {
+function createNewDocumentTab(format: DocFormat = 'markdown', insertAfterTabId?: string) {
   captureActiveTabSnapshot();
   const prev = tabManager.getActiveTab();
   if (prev.isDirty && prev.filePath) {
     flushPendingAutoSave(prev);
   }
-  tabManager.createNewTab({ format, dirPath: currentDirPath });
+  const anchorDir = insertAfterTabId ? tabManager.getTabById(insertAfterTabId)?.dirPath : undefined;
+  tabManager.createNewTab({
+    format,
+    dirPath: anchorDir ?? currentDirPath,
+    insertAfterTabId
+  });
   mountActiveTabIntoEditors();
   scheduleSessionPersist();
 }
@@ -3618,6 +3796,11 @@ window.addEventListener('keydown', (e) => {
     if (!treeMenuEl.classList.contains('hidden')) {
       e.preventDefault();
       closeTreeMenu();
+      return;
+    }
+    if (!tabMenuEl.classList.contains('hidden')) {
+      e.preventDefault();
+      closeTabMenu();
       return;
     }
   }

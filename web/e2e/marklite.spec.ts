@@ -781,4 +781,71 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('13. Browser-style tab right-click context menu (close current / others / right / left & new tab to the right)', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Open 1st file (replaces welcome tab) -> boundary disabled states
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    await page.locator('.ml-tab-item').first().click({ button: 'right' });
+    const tabMenu = page.locator('#ml-tab-menu');
+    await expect(tabMenu).toBeVisible();
+    await expect(tabMenu.locator('[data-tab-action="close-self"]')).toBeEnabled();
+    await expect(tabMenu.locator('[data-tab-action="close-others"]')).toBeDisabled();
+    await expect(tabMenu.locator('[data-tab-action="close-right"]')).toBeDisabled();
+    await expect(tabMenu.locator('[data-tab-action="close-left"]')).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(tabMenu).toBeHidden();
+
+    // Serially open 3 more tabs: [alpha.md, metrics.json, helper.js, server.txt]
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/metrics.json' }));
+    await expect(page.locator('#doc-title')).toHaveText('metrics.json');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/helper.js' }));
+    await expect(page.locator('#doc-title')).toHaveText('helper.js');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/server.txt' }));
+    await expect(page.locator('#doc-title')).toHaveText('server.txt');
+    await expect(page.locator('.ml-tab-item')).toHaveCount(4);
+
+    // Right-click alpha.md (index 0) -> close-left disabled, new-right inserts at index 1
+    await page.locator('.ml-tab-item').nth(0).click({ button: 'right' });
+    await expect(tabMenu.locator('[data-tab-action="close-left"]')).toBeDisabled();
+    await expect(tabMenu.locator('[data-tab-action="close-right"]')).toBeEnabled();
+    await tabMenu.locator('[data-tab-action="new-right"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(5);
+    await expect(page.locator('.ml-tab-item').nth(1).locator('.ml-tab-title')).toContainText('未命名-');
+
+    // Right-click metrics.json (now index 2) -> close tabs to the left ([alpha.md, 未命名-1.md])
+    await page.locator('.ml-tab-item').nth(2).click({ button: 'right' });
+    await tabMenu.locator('[data-tab-action="close-left"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(3);
+    await expect(page.locator('.ml-tab-item').nth(0).locator('.ml-tab-title')).toHaveText('metrics.json');
+
+    // Now tabs are [metrics.json, helper.js, server.txt]; right-click helper.js (index 1) -> close right
+    await page.locator('.ml-tab-item').nth(1).click({ button: 'right' });
+    await tabMenu.locator('[data-tab-action="close-right"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(2);
+    await expect(page.locator('.ml-tab-item').nth(1).locator('.ml-tab-title')).toHaveText('helper.js');
+
+    // Add one more tab so we have [metrics.json, helper.js, alpha.md], then close others on helper.js
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('.ml-tab-item')).toHaveCount(3);
+    await page.locator('.ml-tab-item').nth(1).click({ button: 'right' });
+    await tabMenu.locator('[data-tab-action="close-others"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toHaveText('helper.js');
+
+    // Close current tab -> falls back to a fresh untitled tab
+    await page.locator('.ml-tab-item').first().click({ button: 'right' });
+    await tabMenu.locator('[data-tab-action="close-self"]').click();
+    await expect(page.locator('.ml-tab-item')).toHaveCount(1);
+    await expect(page.locator('#doc-title')).toContainText('未命名-');
+
+    expect(errors).toEqual([]);
+  });
 });

@@ -358,6 +358,73 @@ describe('TabManager (Multi-Tab Notepad++ Lifecycle & Session Persistence)', () 
     expect(restoredDraft.content).toBe('{"draft": true}');
     expect(restoredDraft.isDirty).toBe(true);
   });
+
+  it('supports browser-style tab operations: insertAfterTabId, close left, close right, close others, close all', () => {
+    const mgr = new TabManager('# Welcome');
+    const tA = mgr.openOrActivateFile({
+      filePath: '/workspace/a.md',
+      dirPath: '/workspace',
+      title: 'a.md',
+      rawContent: '# A\n',
+      annotationStorage: 'inline_comment'
+    }).tab;
+    const tB = mgr.openOrActivateFile({
+      filePath: '/workspace/b.md',
+      dirPath: '/workspace',
+      title: 'b.md',
+      rawContent: '# B\n',
+      annotationStorage: 'inline_comment'
+    }).tab;
+    const tC = mgr.openOrActivateFile({
+      filePath: '/workspace/c.md',
+      dirPath: '/workspace',
+      title: 'c.md',
+      rawContent: '# C\n',
+      annotationStorage: 'inline_comment'
+    }).tab;
+
+    // Insert new tab directly to the right of tA: [tA, tMid, tB, tC]
+    const tMid = mgr.createNewTab({ title: 'mid.md', insertAfterTabId: tA.id });
+    expect(mgr.getTabs().map(t => t.title)).toEqual(['a.md', 'mid.md', 'b.md', 'c.md']);
+    expect(mgr.getActiveTab().id).toBe(tMid.id);
+
+    // Check candidate scoping around tB (index 2)
+    expect(mgr.getTabsToClose(tB.id, 'left').map(t => t.id)).toEqual([tA.id, tMid.id]);
+    expect(mgr.getTabsToClose(tB.id, 'right').map(t => t.id)).toEqual([tC.id]);
+    expect(mgr.getTabsToClose(tB.id, 'others').map(t => t.id)).toEqual([tA.id, tMid.id, tC.id]);
+
+    // Close left of tMid while tA is active -> tA closes, preferred tMid becomes active: [tMid, tB, tC]
+    mgr.activateTab(tA.id);
+    const leftRes = mgr.closeTabs(
+      mgr.getTabsToClose(tMid.id, 'left').map(t => t.id),
+      tMid.id
+    );
+    expect(leftRes.wasLastTab).toBe(false);
+    expect(mgr.getTabs().map(t => t.title)).toEqual(['mid.md', 'b.md', 'c.md']);
+    expect(mgr.getActiveTab().id).toBe(tMid.id);
+
+    // Close right of tB while tMid is active -> tC closes, tMid stays active: [tMid, tB]
+    mgr.closeTabs(
+      mgr.getTabsToClose(tB.id, 'right').map(t => t.id),
+      tB.id
+    );
+    expect(mgr.getTabs().map(t => t.title)).toEqual(['mid.md', 'b.md']);
+    expect(mgr.getActiveTab().id).toBe(tMid.id);
+
+    // Close others on tB -> only tB remains and becomes active
+    mgr.closeTabs(
+      mgr.getTabsToClose(tB.id, 'others').map(t => t.id),
+      tB.id
+    );
+    expect(mgr.getTabs().map(t => t.id)).toEqual([tB.id]);
+    expect(mgr.getActiveTab().id).toBe(tB.id);
+
+    // Close all -> creates a fresh untitled tab
+    const allRes = mgr.closeTabs(mgr.getTabsToClose(tB.id, 'all').map(t => t.id));
+    expect(allRes.wasLastTab).toBe(true);
+    expect(mgr.getTabs()).toHaveLength(1);
+    expect(mgr.getActiveTab().filePath).toBeNull();
+  });
 });
 
 describe('AiMarkdownCompat', () => {
