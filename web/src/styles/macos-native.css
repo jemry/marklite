@@ -275,6 +275,8 @@ html, body {
 }
 .ml-outline-item:hover, .ml-file-item:hover { background: var(--surface-hover); color: var(--ink-1); }
 .ml-outline-item.active, .ml-file-item.active { background: var(--mac-accent-soft); color: var(--mac-accent); font-weight: 600; }
+/* Folder the toolbar "+" will create into */
+.ml-tree-row.is-dir.selected { background: var(--surface-hover); box-shadow: inset 2px 0 0 var(--mac-accent); color: var(--ink-1); }
 .ml-outline-item.lv2 { padding-left: 18px; font-size: 12px; }
 .ml-outline-item.lv3 { padding-left: 30px; font-size: 11.5px; color: var(--ink-3); }
 

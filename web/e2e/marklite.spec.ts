@@ -623,8 +623,10 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
     await expect(page.locator('#doc-title')).toHaveText('guide.md');
 
-    // New folder at project root via header "＋"
-    await page.click('#btn-tree-new');
+    // New folder at project root via the tree's blank area ("＋" would now target docs/, next to the open file)
+    const listBox = (await page.locator('#files-list').boundingBox())!;
+    await page.locator('#files-list').click({ button: 'right', position: { x: 20, y: listBox.height - 10 } });
+    await expect(menuItem('重命名')).toHaveCount(0);
     await menuItem('新建文件夹').click();
     await page.locator('.ml-tree-input').fill('specs');
     await page.keyboard.press('Enter');
@@ -867,6 +869,33 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await page.locator('#ml-tree-menu .ml-ctx-item', { hasText: /新建文件夹$/ }).click();
     await expect(page.locator('.ml-tree-input')).toHaveValue('新建文件夹');
     await page.keyboard.press('Escape');
+
+    // 2b. "+" creates where the user is: the selected folder, else the open file's folder, else the root
+    const docsDir = page.locator('[data-dir-path="/projects/alpha/docs"]');
+    const menuItem = (re: RegExp) => page.locator('#ml-tree-menu .ml-ctx-item', { hasText: re });
+    await docsDir.click();
+    await expect(docsDir).toHaveClass(/selected/);
+    await page.click('#btn-tree-new');
+    await expect(menuItem(/重命名|废纸篓/)).toHaveCount(0); // the toolbar menu only creates
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330.md'); // free inside docs/
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/docs/2026-12-15-2330.md');
+    // Opening a root file drops the folder selection: back to the root
+    await page.locator('[data-file-path="/projects/alpha/README.md"]').click();
+    await expect(docsDir).not.toHaveClass(/selected/);
+    await page.click('#btn-tree-new');
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330-2.md');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/2026-12-15-2330-2.md');
+    // No folder selected, file open inside docs/: creates next to it
+    await page.locator('[data-file-path="/projects/alpha/docs/guide.md"]').click();
+    await page.click('#btn-tree-new');
+    await menuItem(/新建文件$/).click();
+    await expect(page.locator('.ml-tree-input')).toHaveValue('2026-12-15-2330-2.md');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Object.keys(await vfs())).toContain('/projects/alpha/docs/2026-12-15-2330-2.md');
 
     // 3. Heading-only file: click below the heading -> caret lands in a new paragraph, not the heading
     await page.locator('[data-file-path="/projects/alpha/2026-12-15-2330.md"]').click();

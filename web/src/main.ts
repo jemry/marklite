@@ -87,6 +87,7 @@ import {
   planTrash,
   remapPath,
   remapSessionEntry,
+  resolveCreateDir,
   type EntryKind
 } from './projects/FileOps';
 import {
@@ -181,6 +182,8 @@ let currentDirPath: string | null = null;
 let projects: ProjectEntry[] = [];
 const workspace = new WorkspaceSessionStore(emptyWorkspaceSession());
 let expandedDirs = new Set<string>();
+// Folder last clicked in the project tree: where the toolbar's "+" creates (cleared when a file is opened)
+let treeSelectedDir: string | null = null;
 let looseTreeRoot: string | null = null;
 let isSwitchingProject = false;
 const treeChildrenCache = new Map<string, FileEntry[]>();
@@ -1312,7 +1315,11 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
       const row = buildTreeRow(depth, open ? '▾' : '▸', `📁 ${e.name}`, e.path);
       row.classList.add('is-dir');
       row.dataset.dirPath = e.path;
-      row.addEventListener('click', () => toggleTreeDir(e.path));
+      row.classList.toggle('selected', e.path === treeSelectedDir);
+      row.addEventListener('click', () => {
+        treeSelectedDir = e.path;
+        toggleTreeDir(e.path);
+      });
       row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: true, isRoot: false }));
       rows.push(row);
       if (open) rows.push(...(await childRows.get(e.path)!));
@@ -1320,7 +1327,10 @@ async function buildTreeRows(dir: string, depth: number): Promise<HTMLElement[]>
       const row = buildTreeRow(depth, '', `${fileIconFor(e.name)} ${e.name}`, e.path);
       row.dataset.filePath = e.path;
       row.classList.toggle('active', e.path === activePath);
-      row.addEventListener('click', () => void openFileAtPath(e.path));
+      row.addEventListener('click', () => {
+        treeSelectedDir = null;
+        void openFileAtPath(e.path);
+      });
       row.addEventListener('contextmenu', ev => openTreeMenu(ev, { path: e.path, isDir: false, isRoot: false }));
       rows.push(row);
     }
@@ -1567,6 +1577,7 @@ async function renameTreeEntry(path: string, isDir: boolean, rawName: string): P
     if (key !== workspace.activeKey) workspace.setSession(key, remapSessionEntry(entry, path, plan.path));
   }
   expandedDirs = new Set([...expandedDirs].map(d => remapPath(d, path, plan.path)));
+  if (treeSelectedDir) treeSelectedDir = remapPath(treeSelectedDir, path, plan.path);
   if (currentDirPath) currentDirPath = remapPath(currentDirPath, path, plan.path);
   historyCache.clear(); // history files were migrated natively under the new path keys
 
@@ -1597,6 +1608,7 @@ async function trashTreeEntry(path: string, isDir: boolean) {
   } catch (e) {
     return showToast(errorText(e));
   }
+  if (treeSelectedDir && isPathInside(path, treeSelectedDir)) treeSelectedDir = null;
   for (const t of affected) {
     clearAutoSaveTimer(t.id);
     tabManager.closeTab(t.id);
@@ -1614,10 +1626,13 @@ document.getElementById('files-list')!.addEventListener('contextmenu', (e) => {
 });
 treeNewBtn.addEventListener('click', (e) => {
   e.stopPropagation();
-  const target = treeRootTarget();
-  if (!target) return;
+  const proj = activeProject();
+  if (!proj) return;
+  // Create where the user is: the selected folder, else the open file's folder, else the root.
+  // The toolbar menu only creates, so it never offers rename / trash for that folder.
+  const dir = resolveCreateDir(proj.rootPath, treeSelectedDir, tabManager.getActiveTab().filePath ?? null);
   const rect = treeNewBtn.getBoundingClientRect();
-  showTreeMenuAt(rect.left, rect.bottom + 4, target);
+  showTreeMenuAt(rect.left, rect.bottom + 4, { path: dir, isDir: true, isRoot: true });
 });
 
 // ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
@@ -3969,6 +3984,7 @@ async function switchProject(key: string) {
       void saveProjectRegistry();
     }
     pendingTreeEdit = null;
+    treeSelectedDir = null;
     await hydrateActiveWorkspace();
     mountActiveTabIntoEditors();
     renderProjectBar();

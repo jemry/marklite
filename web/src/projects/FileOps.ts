@@ -135,3 +135,16 @@ export function uniqueEntryName(name: string, existing: Iterable<string>, kind: 
     if (!taken.has(candidate.toLowerCase())) return candidate;
   }
 }
+
+/**
+ * Where the tree toolbar's "new file / folder" lands: the folder the user last selected in the tree,
+ * else the folder of the file being edited, else the project root. Never outside the root.
+ */
+export function resolveCreateDir(root: string, selectedDir: string | null, activeFilePath: string | null): string {
+  if (selectedDir && isPathInside(root, selectedDir)) return normalizeRootPath(selectedDir);
+  if (activeFilePath && isPathInside(root, activeFilePath)) {
+    const dir = parentDir(activeFilePath);
+    if (isPathInside(root, dir)) return normalizeRootPath(dir);
+  }
+  return normalizeRootPath(root);
+}
