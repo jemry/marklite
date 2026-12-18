@@ -1347,4 +1347,91 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('18. Smart Select All: distinguishes leading H1 title and body in two stages; source mode selects all raw text', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const modA = process.platform === 'darwin' ? 'Meta+a' : 'Control+a';
+    const writeVfs = (path: string, content: string) =>
+      page.evaluate(([p, c]) => {
+        const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+        v[p] = c;
+        localStorage.setItem('marklite_vfs', JSON.stringify(v));
+      }, [path, content]);
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    const docWithTitle = '# 文档标题\n\n## 小节\n\n第一段正文\n\n第二段正文\n';
+    await writeVfs('/workspace/smart-select.md', docWithTitle);
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/smart-select.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('smart-select.md');
+
+    const getSelectionText = () => page.evaluate(() => (window.getSelection()?.toString() || '').trim());
+
+    // 1. Cursor inside leading H1 -> 1st press selects only title; 2nd press selects whole document
+    await page.locator('.ProseMirror h1').click();
+    await page.keyboard.press(modA);
+    expect(await getSelectionText()).toBe('文档标题');
+    await page.keyboard.press(modA);
+    const fullFromTitle = await getSelectionText();
+    expect(fullFromTitle).toContain('文档标题');
+    expect(fullFromTitle).toContain('第二段正文');
+
+    // 2. Cursor inside body -> 1st press selects only body (no H1); 2nd press selects whole document
+    await page.locator('.ProseMirror p', { hasText: '第一段正文' }).click();
+    await page.keyboard.press(modA);
+    const bodyOnly = await getSelectionText();
+    expect(bodyOnly).not.toContain('文档标题');
+    expect(bodyOnly).toContain('小节');
+    expect(bodyOnly).toContain('第一段正文');
+    expect(bodyOnly).toContain('第二段正文');
+    await page.keyboard.press(modA);
+    const fullFromBody = await getSelectionText();
+    expect(fullFromBody).toContain('文档标题');
+    expect(fullFromBody).toContain('第二段正文');
+
+    // 3. Native menuAction('selectAll') follows the exact same two-stage behavior
+    await page.locator('.ProseMirror p', { hasText: '第一段正文' }).click();
+    await page.evaluate(() => window.__mlEvent?.('menuAction', { action: 'selectAll' }));
+    const menuBodyOnly = await getSelectionText();
+    expect(menuBodyOnly).not.toContain('文档标题');
+    expect(menuBodyOnly).toContain('第一段正文');
+    await page.evaluate(() => window.__mlEvent?.('menuAction', { action: 'selectAll' }));
+    const menuFull = await getSelectionText();
+    expect(menuFull).toContain('文档标题');
+    expect(menuFull).toContain('第二段正文');
+
+    // 4. Markdown source mode keeps standard full-text Select All
+    await page.keyboard.press('Meta+/');
+    await expect(page.locator('#ml-source-editor')).toBeVisible();
+    await page.locator('#ml-source-editor').focus();
+    await page.evaluate(() => window.__mlEvent?.('menuAction', { action: 'selectAll' }));
+    const sourceSelected = await page.locator('#ml-source-editor').evaluate((ta: HTMLTextAreaElement) =>
+      ta.value.slice(ta.selectionStart, ta.selectionEnd)
+    );
+    expect(sourceSelected).toContain('# 文档标题');
+    expect(sourceSelected).toContain('第二段正文');
+    await page.keyboard.press('Meta+/');
+    await expect(page.locator('.ProseMirror')).toBeVisible();
+
+    // 5. Document without leading H1 selects everything on 1st press
+    await writeVfs('/workspace/no-h1.md', '无主标题第一段\n\n无主标题第二段\n');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/no-h1.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('no-h1.md');
+    await page.locator('.ProseMirror p', { hasText: '无主标题第一段' }).click();
+    await page.keyboard.press(modA);
+    const noH1Selected = await getSelectionText();
+    expect(noH1Selected).toContain('无主标题第一段');
+    expect(noH1Selected).toContain('无主标题第二段');
+
+    // 6. macOS physical Control+A keeps moving caret to line start instead of selecting all
+    if (process.platform === 'darwin') {
+      await page.locator('.ProseMirror p', { hasText: '无主标题第一段' }).click();
+      await page.keyboard.press('Control+a');
+      expect(await getSelectionText()).toBe('');
+    }
+
+    expect(errors).toEqual([]);
+  });
 });

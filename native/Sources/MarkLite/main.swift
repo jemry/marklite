@@ -57,6 +57,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuNextTab() { mainController?.sendMenuAction("nextTab") }
     @objc private func menuSettings() { ensureMainController().sendMenuAction("settings") }
     @objc private func menuCheckForUpdates() { ensureMainController().sendMenuAction("checkForUpdates") }
+    @objc private func menuSelectAll() {
+        if let keyWin = NSApp.keyWindow,
+           let mainWin = mainController?.window,
+           keyWin === mainWin {
+            mainController?.sendMenuAction("selectAll")
+            return
+        }
+        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+    }
 
     private func setupMainMenu() {
         let mainMenu = NSMenu()
@@ -98,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: "全选", action: #selector(menuSelectAll), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 

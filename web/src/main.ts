@@ -142,6 +142,7 @@ import {
   serializeSliceToCleanMarkdown,
   serializeSliceToPlainText
 } from './editor/CleanClipboard';
+import { SmartSelectAllExtension } from './editor/SmartSelectAll';
 import {
   appendVersionSnapshot,
   computeLineDiff,
@@ -324,6 +325,7 @@ const editor = new Editor({
     AnnotationMark,
     AiMarkdownCompatExtension,
     CleanClipboardExtension,
+    SmartSelectAllExtension,
     Markdown.configure({
       html: true,
       tightLists: true,
@@ -4393,9 +4395,53 @@ window.addEventListener('drop', async (e) => {
   scheduleSessionPersist();
 });
 
+function handleSelectAllAction() {
+  const activeEl = document.activeElement as HTMLElement | null;
+  if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement) {
+    activeEl.select();
+    return;
+  }
+
+  const tab = tabManager.getActiveTab();
+  const isRichMd = tab.format === 'markdown' && !tab.isSourceMode;
+  const modalOpen =
+    !settingsModalEl.classList.contains('hidden') ||
+    !historyModalEl.classList.contains('hidden') ||
+    !updateModalEl.classList.contains('hidden');
+
+  if (isRichMd && !modalOpen && (editor.isFocused || (activeEl !== null && editorMount.contains(activeEl)))) {
+    editor.commands.smartSelectAll();
+    return;
+  }
+
+  if (isRichMd && !modalOpen && (!activeEl || activeEl === document.body || scrollerEl.contains(activeEl))) {
+    editor.chain().focus().smartSelectAll().run();
+    return;
+  }
+
+  if (
+    isCodeHighlightMode &&
+    !codePreviewEl.classList.contains('hidden') &&
+    !modalOpen &&
+    (!activeEl || activeEl === document.body || codeWorkspaceEl.contains(activeEl))
+  ) {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(codePreviewBodyEl);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return;
+    }
+  }
+
+  document.execCommand('selectAll');
+}
+
 onNativeEvent('menuAction', (payload) => {
   const { action } = payload as { action: string };
-  if (action === 'save') void saveCurrentFile();
+  if (action === 'selectAll') handleSelectAllAction();
+  else if (action === 'save') void saveCurrentFile();
   else if (action === 'history') void openHistoryModal();
   else if (action === 'open') document.getElementById('btn-open')!.click();
   else if (action === 'new' || action === 'newTab') createNewDocumentTab('markdown');
