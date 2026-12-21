@@ -1519,4 +1519,74 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('20. Long outline with many headings scrolls vertically without squashing or overlapping items', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    const lines = ['# 总览'];
+    for (let i = 1; i <= 59; i++) {
+      const month = String(Math.floor((i - 1) / 28) + 10).padStart(2, '0');
+      const day = String(((i - 1) % 28) + 1).padStart(2, '0');
+      const prefix = i % 10 === 0 ? '##' : '###';
+      lines.push(`${prefix} 2026-${month}-${day}`);
+    }
+    const content = lines.join('\n\n') + '\n';
+
+    await page.evaluate(([p, c]) => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      v[p] = c;
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    }, ['/workspace/many-headings.md', content]);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/many-headings.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('many-headings.md');
+    await expect(page.locator('#pane-outline .ml-outline-item')).toHaveCount(60);
+
+    const metrics = await page.evaluate(() => {
+      const pane = document.getElementById('pane-outline')!;
+      const items = Array.from(pane.querySelectorAll<HTMLElement>('.ml-outline-item'));
+      const rects = items.map(el => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, height: r.height };
+      });
+      return {
+        scrollHeight: pane.scrollHeight,
+        clientHeight: pane.clientHeight,
+        rects
+      };
+    });
+
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+    for (let i = 0; i < metrics.rects.length; i++) {
+      expect(metrics.rects[i].height).toBeGreaterThanOrEqual(24);
+      if (i > 0) {
+        expect(metrics.rects[i].top).toBeGreaterThanOrEqual(metrics.rects[i - 1].bottom - 0.5);
+      }
+    }
+
+    const scrolled = await page.evaluate(() => {
+      const pane = document.getElementById('pane-outline')!;
+      pane.scrollTop = pane.scrollHeight;
+      const paneRect = pane.getBoundingClientRect();
+      const items = pane.querySelectorAll<HTMLElement>('.ml-outline-item');
+      const lastRect = items[items.length - 1].getBoundingClientRect();
+      return {
+        scrollTop: pane.scrollTop,
+        paneTop: paneRect.top,
+        paneBottom: paneRect.bottom,
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom
+      };
+    });
+
+    expect(scrolled.scrollTop).toBeGreaterThan(0);
+    expect(scrolled.lastTop).toBeGreaterThanOrEqual(scrolled.paneTop - 1);
+    expect(scrolled.lastBottom).toBeLessThanOrEqual(scrolled.paneBottom + 1);
+
+    expect(errors).toEqual([]);
+  });
 });
