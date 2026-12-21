@@ -1434,4 +1434,89 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('19. Overflowing tab bar auto-scrolls newly opened & activated tabs into view and preserves scroll on edits', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    const mod1 = process.platform === 'darwin' ? 'Meta+1' : 'Control+1';
+    const getTabBarMetrics = () =>
+      page.evaluate(() => {
+        const list = document.getElementById('ml-tabs-list')!;
+        const active = list.querySelector('.ml-tab-item.active') as HTMLElement | null;
+        const listRect = list.getBoundingClientRect();
+        const activeRect = active ? active.getBoundingClientRect() : null;
+        return {
+          scrollLeft: list.scrollLeft,
+          clientWidth: list.clientWidth,
+          scrollWidth: list.scrollWidth,
+          listLeft: listRect.left,
+          listRight: listRect.right,
+          activeLeft: activeRect ? activeRect.left : NaN,
+          activeRight: activeRect ? activeRect.right : NaN,
+          count: list.querySelectorAll('.ml-tab-item').length
+        };
+      });
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Create enough tabs to overflow #ml-tabs-list horizontally at 1280px viewport
+    for (let i = 0; i < 14; i++) {
+      await page.click('#btn-tab-add');
+    }
+
+    const afterOverflow = await getTabBarMetrics();
+    expect(afterOverflow.count).toBe(15);
+    expect(afterOverflow.scrollWidth).toBeGreaterThan(afterOverflow.clientWidth);
+    expect(afterOverflow.scrollLeft).toBeGreaterThan(0);
+    expect(afterOverflow.activeLeft).toBeGreaterThanOrEqual(afterOverflow.listLeft - 1);
+    expect(afterOverflow.activeRight).toBeLessThanOrEqual(afterOverflow.listRight + 1);
+
+    // Switch back to first tab via shortcut -> scrolls left to reveal tab 1
+    await page.keyboard.press(mod1);
+    const onFirstTab = await getTabBarMetrics();
+    expect(onFirstTab.scrollLeft).toBe(0);
+    expect(onFirstTab.activeLeft).toBeGreaterThanOrEqual(onFirstTab.listLeft - 1);
+    expect(onFirstTab.activeRight).toBeLessThanOrEqual(onFirstTab.listRight + 1);
+
+    // Create a new tab while scrolled to the far left -> auto-scrolls right to reveal new tab
+    await page.click('#btn-tab-add');
+    const afterNewTab = await getTabBarMetrics();
+    expect(afterNewTab.count).toBe(16);
+    expect(afterNewTab.scrollLeft).toBeGreaterThan(0);
+    expect(afterNewTab.activeLeft).toBeGreaterThanOrEqual(afterNewTab.listLeft - 1);
+    expect(afterNewTab.activeRight).toBeLessThanOrEqual(afterNewTab.listRight + 1);
+
+    // Editing the active tab triggers markTabDirty -> renderTabBar(); scrollLeft must not reset to 0
+    await page.locator('.ProseMirror h1').click();
+    await expect(page.locator('.ProseMirror')).toBeFocused();
+    await page.keyboard.type('保持标签栏滚动位置');
+    await expect(page.locator('.ml-tab-item.active .ml-tab-dirty')).toBeVisible();
+    const afterEdit = await getTabBarMetrics();
+    expect(afterEdit.scrollLeft).toBeGreaterThan(0);
+    expect(afterEdit.activeLeft).toBeGreaterThanOrEqual(afterEdit.listLeft - 1);
+    expect(afterEdit.activeRight).toBeLessThanOrEqual(afterEdit.listRight + 1);
+
+    // Open a file as the rightmost tab, manually scroll tab strip to 0, then re-open the active file
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    const afterOpenFile = await getTabBarMetrics();
+    expect(afterOpenFile.scrollLeft).toBeGreaterThan(0);
+    expect(afterOpenFile.activeRight).toBeLessThanOrEqual(afterOpenFile.listRight + 1);
+
+    await page.evaluate(() => {
+      document.getElementById('ml-tabs-list')!.scrollLeft = 0;
+    });
+    const scrolledAway = await getTabBarMetrics();
+    expect(scrolledAway.scrollLeft).toBe(0);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    const afterReopenActive = await getTabBarMetrics();
+    expect(afterReopenActive.scrollLeft).toBeGreaterThan(0);
+    expect(afterReopenActive.activeLeft).toBeGreaterThanOrEqual(afterReopenActive.listLeft - 1);
+    expect(afterReopenActive.activeRight).toBeLessThanOrEqual(afterReopenActive.listRight + 1);
+
+    expect(errors).toEqual([]);
+  });
 });

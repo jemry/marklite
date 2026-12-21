@@ -84,6 +84,7 @@ import {
   type TabCloseScope,
   type TabSession
 } from './tabs/TabManager';
+import { isTabFullyVisible, scrollTabElementIntoView } from './tabs/tabScroll';
 import { TextSelection } from '@tiptap/pm/state';
 import { LineGutter } from './editor/LineGutter';
 import {
@@ -547,7 +548,7 @@ function mountActiveTabIntoEditors() {
     }
 
     updateAnnotationStorageBadge(tab);
-    renderTabBar();
+    renderTabBar({ ensureActiveVisible: true });
     renderAnnotationsSidebar();
     updateStatsAndOutline();
     updateSelectionStatsUI();
@@ -573,16 +574,42 @@ function updateAnnotationStorageBadge(tab: TabSession) {
 }
 
 let tabMenuTargetId: string | null = null;
+let pendingTabScrollRaf: number | null = null;
 
-function renderTabBar() {
+function scrollActiveTabIntoView(tabEl?: HTMLElement | null) {
+  const target = tabEl ?? tabsListEl.querySelector<HTMLElement>('.ml-tab-item.active');
+  if (!target || !target.isConnected) return;
+
+  if (tabsListEl.clientWidth <= 0) {
+    if (pendingTabScrollRaf !== null) return;
+    pendingTabScrollRaf = window.requestAnimationFrame(() => {
+      pendingTabScrollRaf = null;
+      const latest = tabsListEl.querySelector<HTMLElement>('.ml-tab-item.active');
+      if (latest && latest.isConnected) {
+        scrollTabElementIntoView(tabsListEl, latest);
+      }
+    });
+    return;
+  }
+
+  scrollTabElementIntoView(tabsListEl, target);
+}
+
+function renderTabBar(opts?: { ensureActiveVisible?: boolean }) {
   const tabs = tabManager.getTabs();
   const active = tabManager.getActiveTab();
+  const prevScrollLeft = tabsListEl.scrollLeft;
+  const prevActiveEl = tabsListEl.querySelector<HTMLElement>('.ml-tab-item.active');
+  const activeWasVisible = Boolean(prevActiveEl && isTabFullyVisible(tabsListEl, prevActiveEl));
+  let activeBtn: HTMLElement | null = null;
+
   tabsListEl.innerHTML = '';
 
   tabs.forEach((t, idx) => {
     const meta = formatBadgeMeta(t.format, t.filePath || t.title);
     const btn = document.createElement('div');
     btn.className = `ml-tab-item${t.id === active.id ? ' active' : ''}${t.id === tabMenuTargetId ? ' ctx-target' : ''}`;
+    if (t.id === active.id) activeBtn = btn;
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', t.id === active.id ? 'true' : 'false');
     btn.dataset.tabId = t.id;
@@ -635,6 +662,11 @@ function renderTabBar() {
 
     tabsListEl.appendChild(btn);
   });
+
+  tabsListEl.scrollLeft = prevScrollLeft;
+  if (opts?.ensureActiveVisible || activeWasVisible) {
+    scrollActiveTabIntoView(activeBtn);
+  }
 
   document.getElementById('sb-tabs-count')!.textContent = `${tabs.length} 个标签`;
 }
@@ -768,7 +800,10 @@ tabMenuEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function switchToTab(tabId: string) {
   const current = tabManager.getActiveTab();
-  if (current.id === tabId) return;
+  if (current.id === tabId) {
+    scrollActiveTabIntoView();
+    return;
+  }
   captureActiveTabSnapshot();
   // Flush pending auto-save for existing disk-backed tab immediately on tab switch
   if (current.isDirty && current.filePath) {
@@ -3010,7 +3045,7 @@ async function createProjectFile(proj: ProjectEntry, format: DocFormat, insertAf
     // "在右侧新建标签": keep the new file next to the tab the menu was opened on
     if (insertAfterTabId) {
       tabManager.moveTabAfter(tab.id, insertAfterTabId);
-      renderTabBar();
+      renderTabBar({ ensureActiveVisible: true });
     }
   }
   scheduleSessionPersist();
