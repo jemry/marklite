@@ -1172,6 +1172,7 @@ function updateStatsAndOutline() {
           const item = document.createElement('div');
           item.className = 'ml-outline-item lv1';
           item.textContent = `${k}: ${typeTag}`;
+          item.title = `${k}: ${typeTag}`; // 行被省略号截断时悬停可看全
           item.addEventListener('click', () => {
             const needle = `"${k}"`;
             const idx = codeEditor.value.indexOf(needle);
@@ -1227,6 +1228,7 @@ function updateStatsAndOutline() {
       const div = document.createElement('div');
       div.className = `ml-outline-item lv${Math.min(h.level, 3)}`;
       div.textContent = h.text;
+      div.title = h.text; // 单行省略号截断时悬停可看全标题
       div.addEventListener('click', () => {
         sourceEditor.focus();
         sourceEditor.setSelectionRange(h.offset, h.offset + h.text.length);
@@ -1250,6 +1252,7 @@ function updateStatsAndOutline() {
     const div = document.createElement('div');
     div.className = `ml-outline-item lv${Math.min(h.level, 3)}`;
     div.textContent = h.text || '(空标题)';
+    div.title = h.text || '(空标题)'; // 单行省略号截断时悬停可看全标题
     div.addEventListener('click', () => {
       editor.commands.focus(h.pos + 1);
       const dom = editor.view.nodeDOM(h.pos) as HTMLElement | null;
