@@ -282,14 +282,12 @@ html, body {
 .ml-empty-hint { color: var(--ink-3); font-size: 12px; text-align: center; padding: 28px 10px; line-height: 1.5; flex-shrink: 0; }
 
 .ml-outline-item, .ml-file-item {
-  flex-shrink: 0;
+  flex-shrink: 0; /* 侧栏面板是纵向 flex 滚动容器：行若可收缩，标题一多会被均分压扁并被 overflow 裁字，且无法滚动 */
   padding: 5px 8px; border-radius: var(--radius-sm); cursor: pointer;
   color: var(--ink-2); font-size: 12.5px; line-height: 1.4;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   margin-bottom: 1px; transition: background .1s, color .1s;
 }
-/* 侧栏面板是纵向 flex 滚动容器：行若可收缩，标题一多会被均分压扁并被 overflow 裁字，且无法滚动 */
-.ml-outline-item { flex-shrink: 0; }
 .ml-outline-item:hover, .ml-file-item:hover { background: var(--surface-hover); color: var(--ink-1); }
 .ml-outline-item.active, .ml-file-item.active { background: var(--mac-accent-soft); color: var(--mac-accent); font-weight: 600; }
 /* Row just revealed via ⌘⇧J / "定位" */
