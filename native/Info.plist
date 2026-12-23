@@ -9,9 +9,9 @@
   <key>CFBundleIdentifier</key>
   <string>com.yxw.marklite</string>
   <key>CFBundleVersion</key>
-  <string>7</string>
+  <string>8</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.3.2</string>
+  <string>0.3.3</string>
   <key>CFBundleExecutable</key>
   <string>MarkLite</string>
   <key>CFBundleIconFile</key>
