@@ -7,6 +7,12 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
     private static let allowedLocalAssetExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"
     ]
+    /// Read-only presentation assets allowed for sandboxed local HTML preview (`marklite://local-doc/...`).
+    /// Intentionally excludes scripts, HTML, JSON, and config files to keep local file exposure minimal.
+    private static let allowedHtmlPreviewAssetExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif",
+        "css", "woff", "woff2", "ttf", "otf", "eot"
+    ]
 
     init(webRoot: URL) {
         self.webRoot = webRoot.standardizedFileURL
@@ -40,6 +46,19 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             let ext = candidate.pathExtension.lowercased()
             let rootPrefix = draftRoot.path.hasSuffix("/") ? draftRoot.path : draftRoot.path + "/"
             guard candidate.path.hasPrefix(rootPrefix), Self.allowedLocalAssetExtensions.contains(ext) else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            fileUrl = candidate
+        } else if url.host == "local-doc" {
+            let rawPath = url.path
+            guard rawPath.hasPrefix("/") else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let ext = candidate.pathExtension.lowercased()
+            guard Self.allowedHtmlPreviewAssetExtensions.contains(ext) else {
                 urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
                 return
             }
@@ -90,6 +109,8 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
         case "woff2": return "font/woff2"
         case "woff": return "font/woff"
         case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "eot": return "application/vnd.ms-fontobject"
         case "json": return "application/json"
         default: return "application/octet-stream"
         }
@@ -102,6 +123,7 @@ final class MarkLiteWebView: WKWebView {
         "md", "markdown", "mdx", "mdown", "mkd",
         "txt", "json", "jsonc", "log", "csv", "tsv", "ini", "conf",
         "html", "htm",
+        "chm",
         "js", "mjs", "cjs", "ts", "jsx", "tsx",
         "yaml", "yml", "toml", "xml", "css", "scss",
         "sh", "bash", "zsh", "py", "sql", "java", "swift", "go", "rs"
@@ -265,6 +287,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         let webRoot = MainWindowController.resolveWebRoot()
         cfg.setURLSchemeHandler(LocalWebSchemeHandler(webRoot: webRoot), forURLScheme: "marklite")
+        let chmHandler = ChmSchemeHandler()
+        cfg.setURLSchemeHandler(chmHandler, forURLScheme: ChmBookshelf.scheme)
 
         let wv = MarkLiteWebView(frame: vibrancy.bounds, configuration: cfg)
         wv.autoresizingMask = [.width, .height]
@@ -287,6 +311,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         bridge.webView = wv
         bridge.window = win
+        chmHandler.onPageShown = { [weak self] bookId, page in
+            self?.bridge.emitEvent("chmNavigated", payload: ["id": bookId, "path": page])
+        }
         bridge.onReady = { [weak self] in
             guard let self else { return }
             self.isWebReady = true
@@ -321,7 +348,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "marklite" || url.scheme == "about" {
+        // "mlchm" pages live in a sandboxed frame and are served from an open help book.
+        if url.scheme == "marklite" || url.scheme == "about" || url.scheme == ChmBookshelf.scheme {
             decisionHandler(.allow)
             return
         }

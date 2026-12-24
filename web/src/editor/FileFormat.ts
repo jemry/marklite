@@ -1,9 +1,11 @@
-export type DocFormat = 'markdown' | 'json' | 'code' | 'text' | 'html' | 'unsupported';
+export type DocFormat = 'markdown' | 'json' | 'code' | 'text' | 'html' | 'chm' | 'unsupported';
 
 const MD_EXTS = new Set(['md', 'markdown', 'mdx', 'mdown', 'mkd']);
 const JSON_EXTS = new Set(['json', 'jsonc']);
 const TEXT_EXTS = new Set(['txt', 'log', 'csv', 'tsv', 'ini', 'conf']);
 const HTML_EXTS = new Set(['html', 'htm', 'xhtml']);
+/** Compiled help books: opened in a read-only viewer, never edited or searched as text. */
+const CHM_EXTS = new Set(['chm']);
 
 const CODE_LANG_BY_EXT: Record<string, { lang: string; badge: string }> = {
   js: { lang: 'javascript', badge: 'JS' },
@@ -45,6 +47,7 @@ export function detectDocFormat(nameOrPath: string | null | undefined): DocForma
   if (ext in CODE_LANG_BY_EXT) return 'code';
   if (TEXT_EXTS.has(ext)) return 'text';
   if (HTML_EXTS.has(ext)) return 'html';
+  if (CHM_EXTS.has(ext)) return 'chm';
   return 'unsupported';
 }
 
@@ -71,6 +74,11 @@ export function isEditableFileEntry(fileName: string): boolean {
   );
 }
 
+/** Files that open in MarkLite at all: the editable ones plus those that only have a viewer. */
+export function isOpenableFileEntry(fileName: string): boolean {
+  return isEditableFileEntry(fileName) || CHM_EXTS.has(extractExtension(fileName));
+}
+
 /**
  * Zero-pollution rule:
  * Only Markdown files may optionally store trailing <!-- marklite-annotations --> comments.
@@ -86,7 +94,13 @@ export function defaultExtensionForFormat(format: DocFormat): string {
   if (format === 'code') return 'js';
   if (format === 'text') return 'txt';
   if (format === 'html') return 'html';
+  if (format === 'chm') return 'chm';
   return 'md';
+}
+
+/** Formats shown by a viewer instead of an editor: read-only, never written back to disk. */
+export function isViewOnlyFormat(format: DocFormat): boolean {
+  return format === 'chm';
 }
 
 export function formatBadgeMeta(
@@ -104,6 +118,8 @@ export function formatBadgeMeta(
       return { icon: '📄', badge: 'TXT', modeLabel: '纯文本编辑模式' };
     case 'html':
       return { icon: '🌐', badge: 'HTML', modeLabel: 'HTML 沙箱预览' };
+    case 'chm':
+      return { icon: '📚', badge: 'CHM', modeLabel: 'CHM 帮助文档（只读）' };
     default:
       return { icon: '📝', badge: 'MD', modeLabel: '所见即所得' };
   }
