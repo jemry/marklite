@@ -1,6 +1,6 @@
 # CHM 帮助文档阅读器（只读）规格
 
-> 分支：`feat/chm-viewer`　状态：阅读器、整本导出 HTML 已通过真机端到端验收；「在导出的页面上做评论/标注」只走通了一半，见第 9 节　最后更新：2026-12-24
+> 分支：`feat/chm-viewer`　状态：阅读器、整本导出 HTML、HTML 预览模式划词批注与相对资源加载已全部完成并验收　最后更新：2026-12-24
 
 ## 0. 当前进度与交接
 
@@ -10,22 +10,19 @@
 |---|---|
 | 阅读器：打开、目录、换页、页内跳转跟随、会话恢复 | 完成，已验证 |
 | 整本导出 HTML（含样式、图片、页间链接） | 完成，已验证 |
-| 导出的页面在**源码模式**下加评论/标签 | 可用（应用原有能力），已验证：评论进批注栏并侧存，文件不被改动 |
-| 导出的页面在**预览模式**（渲染后的页面）下加评论 | **不可用**，这是下一步要解决的 |
-| 预览模式显示图片和样式 | **显示不出来**，与上一条一起解决才有意义 |
-| 提交 | 全部改动未提交，在工作区里 |
+| 导出的页面在**预览模式**（渲染后的页面）下划词加评论/标签/标色、页内高亮与点击跳转 | **完成，已验证**（Vitest + Playwright E2E #21） |
+| 预览模式显示相对路径图片、样式表、字体及页间 `.html` 链接跳转 | **完成，已验证**（`marklite://local-doc/` 只读白名单 + 链接中继） |
+| 侧存批注零污染原文件（不触发 `markTabDirty` 重写非 Markdown 文件） | **完成，已验证** |
 
 **全部检查命令**（都应通过）：
 
 ```bash
-scripts/precommit_check.sh                       # 隐私扫描、tsc、vitest 200 个、双架构 Swift 检查
+scripts/precommit_check.sh                       # 隐私扫描、tsc、vitest 207 个、双架构 Swift 检查
 scripts/test_chm.sh                              # 原生单测 74 项
 CHM_SAMPLE=书.chm CHM_GOLDEN_DIR=另一工具解开的目录 scripts/test_chm.sh   # 加真实文档对拍，77 项
 CHM_SAMPLE=书.chm scripts/test_chm_app.sh        # 真实窗口端到端，两次启动 32 + 5 项
-(cd web && npx playwright test)                  # 原有浏览器端到端 20 个
+(cd web && npm run build && npx playwright test) # 浏览器端到端 21 个（含 HTML 预览划词批注全流程）
 ```
-
-**下一步（待 yxw 定方向后做）**：让「预览模式下选中正文 → 加评论/标签」可用，并让预览能加载相对路径的图片和样式。见第 9 节的两个方案与建议。
 
 ## 1. 目标
 
@@ -113,37 +110,26 @@ CHM 标签页工具栏的「⤓ 导出 HTML」：
 
 端到端脚本靠 `MARKLITE_CONFIG_DIR` 把配置目录、`MARKLITE_CHM_EXPORT_DIR` 把导出位置指到临时目录，不会读写 `~/.marklite`，也不会弹对话框。运行时会短暂出现 MarkLite 窗口。
 
-## 9. 在导出的页面上做评论/标注：现状与下一步
+## 9. 在导出的页面上做评论/标注：已落地方案（方案甲）
 
-### 9.1 实测现状（端到端里的批注探针，结果原样）
+最终采用**方案甲**（补齐 HTML 沙箱预览的划词批注、高亮跳转与相对资源加载），不退回「转 Markdown」，同时让 MarkLite 打开任意本地 HTML 文件都能直接受益。
 
-| 操作 | 结果 |
-|---|---|
-| 预览模式：在渲染页面上选中文字，按「添加评论」 | 输入框**不弹出**，提示「请先选中一段文字或代码字段」 |
-| 源码模式：在 HTML 源码里选中文字，按「添加评论」 | 弹出输入框，保存后进入批注栏，存进应用的批注目录；文件不被改动 |
+### 9.1 实现要点
 
-原因（`web/src/main.ts`）：
+1. **沙箱预览桥接（`web/src/editor/HtmlPreviewBridge.ts`）**：
+   - 为已落盘的本地 HTML 注入 `<base href="marklite://local-doc/<目录>/">`，保持 `<iframe sandbox="allow-scripts">`（无 `allow-same-origin`，零原生桥接权限）。
+   - 透传 `selectionchange`、右键菜单坐标（`__mlHtmlCtx`）、相对 `.html/.htm` 页间链接点击（`__mlHtmlNav`）以及左键收起菜单（`__mlHtmlDismissMenu`）。
+   - 接收宿主下发的批注列表（`__mlHtmlRenderAnns`），在文本节点索引上支持跨行内标签（如 `<b>`）精确包裹 `<mark class="ml-html-ann">`；点击右侧批注卡片通过 `__mlHtmlScrollToAnn` 平滑滚动并聚焦脉冲。
+2. **原生只读静态资源白名单（`native/Sources/MarkLite/MainWindowController.swift`）**：
+   - `LocalWebSchemeHandler` 新增 `marklite://local-doc/...` 分支，严格限定只放行图片（png/jpg/gif/webp/svg 等）、CSS 与字体（woff/woff2/ttf/otf/eot），不放行脚本、HTML、JSON 或配置类文件。
+3. **侧存批注真正零污染原文件（`web/src/main.ts`）**：
+   - 统一通过 `persistAnnotationsChange()` 持久化批注变更：走外部侧存（HTML/TXT/JSON/Code 或外部侧存模式的 Markdown）且文件已落盘时，直接调用 `saveSidecarAnnotations` 落盘，**不再调用 `markTabDirty` 重写原文件**，彻底修复原 9.3 节提到的非 UTF-8 文件误写回问题。
+   - 源码/预览来回切换时若内容未变化直接复用已渲染 iframe 并同步最新批注，避免无谓重载闪烁。
 
-- `openAnnotationComposer` → `getActiveSelectionInfo()`：评论的锚点取的是**源码编辑框**的选区位置（`codeEditor.selectionStart/End`）。预览模式下源码框里没有选区，位置是 0 到 0，直接被拦下。沙箱框里的选区文字只通过 `latestHtmlIframeSelection` 传出来，供统计和 AI 用，评论流程没有用它。
-- HTML 预览是把源码塞进 `srcdoc`（`htmlFrameEl.srcdoc = …`），没有基础地址，所以页面里相对路径的图片、样式表加载不出来，只有文字和表格结构。
+### 9.2 验收覆盖
 
-结论：**「导出 HTML + 在上面批注」目前只能在源码模式用**，读的是带标签的 HTML 源码，不是渲染后的页面。
-
-### 9.2 两个方案
-
-| | 方案甲：让预览模式能加评论 | 方案乙：回到「单页转 Markdown」 |
-|---|---|---|
-| 做法 | 给 HTML 预览补两件事：① 用能解析相对路径的方式加载页面；② 评论以「引用文字 + 备注」为锚点，不依赖源码位置，点击批注栏在预览里高亮对应文字 | 选中正文 → 转成 Markdown 存进项目 → 用 MarkLite 原生的划词批注 |
-| 改动面 | 动到批注核心（`applyAnnotation`、侧栏、锚点类型）和 HTML 预览的加载方式，属于改现有功能 | 纯新增一个转换器（HTML → Markdown），不动批注核心 |
-| 估时 | 1.5–3 天 | 1–2 天 |
-| 得到 | 在原排版上直接批注，所见即所得 | 可编辑的 Markdown，批注、AI、版本历史全套原生能力；复杂排版有损 |
-| 风险 | 现有 HTML 预览和批注的回归面较大 | 与已做的导出是两条内容形态 |
-
-建议：若「必须在原页面上划词」则做方案甲；若接受「内容变成 Markdown 再批注」则方案乙更稳、更快，且可与整本导出并存。
-
-### 9.3 顺带发现的应用原有问题（未修）
-
-`applyAnnotation` 对所有格式都调用 `markTabDirty`，于是在 HTML/TXT 等文本文件上加一条批注会触发自动保存并重写文件。文件不是 UTF-8 时（如 GB2312），重写后编码变成 UTF-8 而内容里的字符集声明不变。批注栏文案承诺的「0 污染原文件」对这类文件不成立。导出转 UTF-8 只规避了导出页面这一种情形，其他来源的非 UTF-8 文本文件仍有此问题。
+- Vitest 单测（`web/src/editor/__tests__/htmlPreviewBridge.test.ts`）：`baseUrl` 构造、编码、相对链接解析与安全拦截、`<base>` 注入与转义。
+- Playwright E2E #21（`web/e2e/marklite.spec.ts`）：HTML 沙箱预览跨标签划词 → 右键弹窗（含标色组）→ 写评论 → 预览渲染 `<mark class="ml-html-ann">` → 原文件零标脏/零改动 → 点击侧栏聚焦跳转 → 源码/预览往返高亮保持 → 删除清理 → 相对 `.html` 链接跳转打开新标签。
 
 ## 10. 已知限制
 

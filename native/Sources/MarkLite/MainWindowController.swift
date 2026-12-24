@@ -7,6 +7,12 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
     private static let allowedLocalAssetExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"
     ]
+    /// Read-only presentation assets allowed for sandboxed local HTML preview (`marklite://local-doc/...`).
+    /// Intentionally excludes scripts, HTML, JSON, and config files to keep local file exposure minimal.
+    private static let allowedHtmlPreviewAssetExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif",
+        "css", "woff", "woff2", "ttf", "otf", "eot"
+    ]
 
     init(webRoot: URL) {
         self.webRoot = webRoot.standardizedFileURL
@@ -40,6 +46,19 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             let ext = candidate.pathExtension.lowercased()
             let rootPrefix = draftRoot.path.hasSuffix("/") ? draftRoot.path : draftRoot.path + "/"
             guard candidate.path.hasPrefix(rootPrefix), Self.allowedLocalAssetExtensions.contains(ext) else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            fileUrl = candidate
+        } else if url.host == "local-doc" {
+            let rawPath = url.path
+            guard rawPath.hasPrefix("/") else {
+                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                return
+            }
+            let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let ext = candidate.pathExtension.lowercased()
+            guard Self.allowedHtmlPreviewAssetExtensions.contains(ext) else {
                 urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
                 return
             }
@@ -90,6 +109,8 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
         case "woff2": return "font/woff2"
         case "woff": return "font/woff"
         case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "eot": return "application/vnd.ms-fontobject"
         case "json": return "application/json"
         default: return "application/octet-stream"
         }

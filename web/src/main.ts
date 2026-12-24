@@ -48,6 +48,11 @@ import {
   type AnnotationStyle
 } from './editor/Annotations';
 import {
+  buildHtmlPreviewSrcdoc,
+  buildLocalHtmlPreviewBaseUrl,
+  resolveRelativeHtmlLink
+} from './editor/HtmlPreviewBridge';
+import {
   extractFrontmatter,
   renderFrontmatterCard,
   serializeFrontmatter
@@ -536,8 +541,14 @@ function mountActiveTabIntoEditors() {
         jsonStatusEl.classList.remove('err');
         jsonStatusEl.classList.add('ok');
         jsonStatusEl.textContent = '✓ 安全沙箱预览（已隔离原生系统权限）';
-        const selBridgeScript = `<script>(function(){document.addEventListener('selectionchange',function(){try{parent.postMessage({__mlHtmlSel:String(window.getSelection()||'')},'*')}catch(e){}});})();<` + `/script>`;
-        htmlFrameEl.srcdoc = tab.content + selBridgeScript;
+        const baseUrl = buildLocalHtmlPreviewBaseUrl(tab.filePath);
+        const nextSrcdoc = buildHtmlPreviewSrcdoc(tab.content, { baseUrl });
+        if (lastRenderedHtmlSrcdoc !== nextSrcdoc) {
+          lastRenderedHtmlSrcdoc = nextSrcdoc;
+          htmlFrameEl.srcdoc = nextSrcdoc;
+        } else {
+          syncAnnotationsToHtmlPreview(tab);
+        }
         document.getElementById('sb-mode')!.textContent = 'HTML 沙箱预览';
       }
     } else if (tab.format === 'chm') {
@@ -1245,6 +1256,7 @@ function renderLowlightDom(code: string, lang: string, container: HTMLElement) {
 let latestDocTotalWords = 0;
 let latestDocTotalLines = 1;
 let latestHtmlIframeSelection = '';
+let lastRenderedHtmlSrcdoc = '';
 
 function updateStatsAndOutline() {
   const tab = tabManager.getActiveTab();
@@ -2204,7 +2216,7 @@ document.getElementById('btn-tree-reveal')!.addEventListener('click', (e) => {
   void revealActiveFileInTree();
 });
 
-// ── Selection Helpers Across Rich Markdown / Source / Code Modes ──
+// ── Selection Helpers Across Rich Markdown / HTML Preview / Source / Code Modes ──
 function getActiveSelectionInfo(): {
   tab: TabSession;
   text: string;
@@ -2217,11 +2229,50 @@ function getActiveSelectionInfo(): {
     const text = from !== to ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
     return { tab, text, from, to };
   }
+  if (tab.format === 'html' && !tab.isSourceMode) {
+    const text = latestHtmlIframeSelection.trim();
+    return { tab, text, from: 0, to: text.length };
+  }
   const activeTa = tab.format === 'markdown' ? sourceEditor : codeEditor;
   const from = activeTa.selectionStart || 0;
   const to = activeTa.selectionEnd || 0;
   const text = from !== to ? activeTa.value.slice(from, to).trim() : '';
   return { tab, text, from, to };
+}
+
+function syncAnnotationsToHtmlPreview(tab: TabSession = tabManager.getActiveTab()) {
+  if (tab.id !== tabManager.getActiveTab().id) return;
+  if (tab.format !== 'html' || tab.isSourceMode) return;
+  try {
+    htmlFrameEl.contentWindow?.postMessage(
+      {
+        __mlHtmlRenderAnns: tab.annotations.map(a => ({
+          id: a.id,
+          style: a.style,
+          quote: a.quote
+        }))
+      },
+      '*'
+    );
+  } catch { /* sandbox frame may not be ready yet */ }
+}
+
+/**
+ * Persist annotation changes without dirtying/rewriting the source file when sidecar storage is used.
+ * Guarantees true zero-pollution (and preserves original encoding like GB2312) for HTML/TXT/JSON/Code files.
+ */
+function persistAnnotationsChange(tab: TabSession) {
+  const useInlineAnn =
+    supportsInlineAnnotationComment(tab.format) && config.annotationStorage === 'inline_comment';
+  if (!useInlineAnn && tab.filePath) {
+    void invokeNative('saveSidecarAnnotations', {
+      path: tab.filePath,
+      items: tab.annotations
+    }).catch(() => {});
+  } else {
+    markTabDirty(tab, true);
+  }
+  syncAnnotationsToHtmlPreview(tab);
 }
 
 // ── Annotations: Apply, Render Sidebar (Zero-XSS), Hover Popover, Right-Click ──
@@ -2281,7 +2332,7 @@ function applyAnnotation(
   };
   tab.annotations.push(item);
   tab.isWelcome = false;
-  markTabDirty(tab, true);
+  persistAnnotationsChange(tab);
   if (tab.id === tabManager.getActiveTab().id) {
     renderAnnotationsSidebar();
   }
@@ -2308,7 +2359,7 @@ function clearSelectionAnnotation() {
     if (!sel.text) return;
     tab.annotations = tab.annotations.filter(a => a.quote !== sel.text);
   }
-  markTabDirty(tab, true);
+  persistAnnotationsChange(tab);
   renderAnnotationsSidebar();
 }
 
@@ -2383,7 +2434,7 @@ function renderAnnotationsSidebar() {
         if (tab.format === 'markdown' && !tab.isSourceMode) {
           removeAnnotationMarkById(editor, item.id);
         }
-        markTabDirty(tab, true);
+        persistAnnotationsChange(tab);
         renderAnnotationsSidebar();
         return;
       }
@@ -2393,6 +2444,13 @@ function renderAnnotationsSidebar() {
           el => el.dataset.annId === item.id
         );
         markEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (tab.format === 'html' && !tab.isSourceMode) {
+        try {
+          htmlFrameEl.contentWindow?.postMessage(
+            { __mlHtmlScrollToAnn: { id: item.id, quote: item.quote } },
+            '*'
+          );
+        } catch { /* ignore */ }
       } else {
         const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
         const idx = ta.value.indexOf(item.quote);
@@ -2610,7 +2668,7 @@ function runAiExplainForAnnotation(targetTabId: string, item: AnnotationItem) {
       onDone: () => {
         const ownerTab = tabManager.getTabById(targetTabId);
         if (ownerTab) {
-          markTabDirty(ownerTab, true);
+          persistAnnotationsChange(ownerTab);
         }
         showToast('AI 解释已写入批注');
       },
@@ -2793,9 +2851,32 @@ const ctxCopyMdBtn = document.getElementById('ctx-copy-markdown')!;
 const ctxCopyAllBtn = document.getElementById('ctx-copy-all')!;
 
 window.addEventListener('message', (e) => {
-  if (e.source === htmlFrameEl.contentWindow && e.data && typeof e.data.__mlHtmlSel === 'string') {
-    latestHtmlIframeSelection = e.data.__mlHtmlSel;
+  if (e.source !== htmlFrameEl.contentWindow || !e.data || typeof e.data !== 'object') return;
+  const d = e.data as Record<string, unknown>;
+  if (typeof d.__mlHtmlSel === 'string') {
+    latestHtmlIframeSelection = d.__mlHtmlSel;
     updateSelectionStatsUI();
+  } else if (d.__mlHtmlReady === true) {
+    syncAnnotationsToHtmlPreview();
+  } else if (d.__mlHtmlDismissMenu === true) {
+    ctxMenuEl.classList.add('hidden');
+    closeTabMenu();
+    treeMenuEl.classList.add('hidden');
+  } else if (d.__mlHtmlCtx && typeof d.__mlHtmlCtx === 'object') {
+    const ctx = d.__mlHtmlCtx as { text?: unknown; clientX?: unknown; clientY?: unknown };
+    if (typeof ctx.text === 'string') {
+      latestHtmlIframeSelection = ctx.text;
+    }
+    const rect = htmlFrameEl.getBoundingClientRect();
+    const cx = rect.left + (typeof ctx.clientX === 'number' ? ctx.clientX : 0);
+    const cy = rect.top + (typeof ctx.clientY === 'number' ? ctx.clientY : 0);
+    showEditorContextMenuAt(cx, cy);
+  } else if (typeof d.__mlHtmlNav === 'string') {
+    const tab = tabManager.getActiveTab();
+    if (tab.format === 'html' && !tab.isSourceMode && tab.filePath) {
+      const target = resolveRelativeHtmlLink(tab.filePath, d.__mlHtmlNav);
+      if (target) void openFileAtPath(target);
+    }
   }
 });
 
@@ -2926,9 +3007,8 @@ ctxCopyAllBtn.addEventListener('click', () => {
   void copyTextWithFeedback(full, `已复制全文（${st.nonSpaceChars} 字 · ${st.lines} 行）`);
 });
 
-// Context menu on right-click across Markdown WYSIWYG, Markdown Source, and TXT/JSON/Code Editor
-function showEditorContextMenu(e: MouseEvent) {
-  e.preventDefault();
+// Context menu on right-click across Markdown WYSIWYG, HTML Preview, Markdown Source, and TXT/JSON/Code Editor
+function showEditorContextMenuAt(clientX: number, clientY: number) {
   closeTabMenu();
   treeMenuEl.classList.add('hidden');
   if (pendingTextareaRightClickSel) {
@@ -2939,15 +3019,20 @@ function showEditorContextMenu(e: MouseEvent) {
   }
   updateSelectionStatsUI();
   const tab = tabManager.getActiveTab();
-  const isRichMd = tab.format === 'markdown' && !tab.isSourceMode;
-  ctxRichSwatchGroupEl.classList.toggle('hidden', !isRichMd);
+  const supportsVisualHighlight = (tab.format === 'markdown' || tab.format === 'html') && !tab.isSourceMode;
+  ctxRichSwatchGroupEl.classList.toggle('hidden', !supportsVisualHighlight);
 
-  const x = Math.min(e.clientX, window.innerWidth - 245);
-  const y = Math.min(e.clientY, window.innerHeight - 380);
+  const x = Math.min(clientX, window.innerWidth - 245);
+  const y = Math.min(clientY, window.innerHeight - 380);
   ctxMenuEl.style.left = `${Math.max(8, x)}px`;
   ctxMenuEl.style.top = `${Math.max(8, y)}px`;
   ctxMenuEl.classList.remove('hidden');
   syncPopOpenClass();
+}
+
+function showEditorContextMenu(e: MouseEvent) {
+  e.preventDefault();
+  showEditorContextMenuAt(e.clientX, e.clientY);
 }
 
 editorMount.addEventListener('contextmenu', showEditorContextMenu);

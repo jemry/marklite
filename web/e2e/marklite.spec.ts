@@ -1589,4 +1589,95 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('21. HTML sandbox preview: select text, right-click comment, inline highlight, jump, relative link & zero-pollution sidecar', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    const htmlBody = [
+      '<!doctype html><html><head><title>API Doc</title></head><body>',
+      '<h1>华为接口说明</h1>',
+      '<p id="p1">接口超时默认值为 <b>3000 毫秒</b>，请按需配置重试策略。</p>',
+      '<p><a id="next-link" href="errors.html">查看错误码</a></p>',
+      '</body></html>'
+    ].join('');
+    const errorsHtml = '<!doctype html><html><body><h1>错误码参考</h1><p>ERR_TIMEOUT = 504</p></body></html>';
+
+    await page.evaluate(([p1, c1, p2, c2]) => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      vfs[p1] = c1;
+      vfs[p2] = c2;
+      localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+    }, ['/workspace/api-doc.html', htmlBody, '/workspace/errors.html', errorsHtml]);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/api-doc.html' }));
+    await expect(page.locator('#doc-title')).toHaveText('api-doc.html');
+    await expect(page.locator('#ml-html-workspace')).toBeVisible();
+
+    const frame = page.frameLocator('#ml-html-frame');
+    await expect(frame.locator('#p1')).toBeVisible();
+
+    // Select text inside the sandboxed preview iframe (spans across <b> tag)
+    await frame.locator('#p1').evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+
+    // Wait for status bar to reflect iframe selection
+    await expect(page.locator('#sb-words')).toContainText('已选');
+
+    // Right-click inside preview iframe -> MarkLite context menu opens with swatches visible
+    await frame.locator('#p1').click({ button: 'right' });
+    await expect(page.locator('#ml-ctx-menu')).toBeVisible();
+    await expect(page.locator('#ctx-rich-swatch-group')).toBeVisible();
+
+    // Click "添加评论" and save a comment
+    await page.locator('#ml-ctx-menu [data-ann="comment"]').click();
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+    await page.locator('#ml-comp-input').fill('这里需要确认生产环境超时配置');
+    await page.locator('#ml-comp-save').click();
+
+    // Sidebar shows annotation, preview renders <mark.ml-html-ann>, and source file stays clean (not dirty)
+    await expect(page.locator('#marks-count')).toHaveText('1');
+    await page.locator('[data-side-tab="marks"]').click();
+    await expect(page.locator('#marks-list .ml-mark-note')).toHaveText('这里需要确认生产环境超时配置');
+    await expect(frame.locator('mark.ml-html-ann[data-ann-style="comment"]').first()).toBeVisible();
+    await expect(page.locator('#doc-dirty-dot')).not.toHaveClass(/dirty/);
+
+    // Original HTML in VFS is untouched (zero pollution)
+    const savedHtml = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/api-doc.html'];
+    });
+    expect(savedHtml).toBe(htmlBody);
+
+    // Click sidebar annotation card -> preview mark gets focus pulse class
+    await page.locator('#marks-list .ml-mark-card').first().click();
+    await expect(frame.locator('mark.ml-html-ann.ml-html-ann-focus').first()).toBeVisible();
+
+    // Toggle to source mode and back to preview -> highlight restores automatically
+    await page.locator('#btn-html-preview-toggle').click();
+    await expect(page.locator('#ml-code-workspace')).toBeVisible();
+    await page.locator('#btn-html-preview-toggle').click();
+    await expect(frame.locator('mark.ml-html-ann[data-ann-style="comment"]').first()).toBeVisible();
+
+    // Delete annotation from sidebar -> highlight removed cleanly
+    await page.locator('#marks-list [data-del-ann]').first().click();
+    await expect(page.locator('#marks-count')).toHaveText('0');
+    await expect(frame.locator('mark.ml-html-ann')).toHaveCount(0);
+
+    // Clicking a relative .html link inside preview opens target HTML file in MarkLite
+    await frame.locator('#next-link').click();
+    await expect(page.locator('#doc-title')).toHaveText('errors.html');
+    await expect(frame.locator('h1')).toHaveText('错误码参考');
+
+    expect(errors).toEqual([]);
+  });
 });
