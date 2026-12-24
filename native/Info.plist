@@ -85,6 +85,24 @@
         <string>public.source-code</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Compiled HTML Help</string>
+      <key>CFBundleTypeIconFile</key>
+      <string>AppIcon</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Default</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>chm</string>
+      </array>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.microsoft.chm</string>
+      </array>
+    </dict>
   </array>
   <key>UTImportedTypeDeclarations</key>
   <array>
@@ -104,6 +122,23 @@
           <string>md</string>
           <string>markdown</string>
           <string>mdx</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.microsoft.chm</string>
+      <key>UTTypeDescription</key>
+      <string>Compiled HTML Help</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>chm</string>
         </array>
       </dict>
     </dict>

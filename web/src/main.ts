@@ -64,12 +64,20 @@ import {
   detectDocFormat,
   formatBadgeMeta,
   formatJsonContent,
-  isEditableFileEntry,
+  isOpenableFileEntry,
+  isViewOnlyFormat,
   supportsInlineAnnotationComment,
   validateJsonContent,
   editableExtensions,
   type DocFormat
 } from './editor/FileFormat';
+import {
+  mountChmView,
+  openChmBook,
+  releaseUnusedBooks,
+  unmountChmView,
+  type ChmBookInfo
+} from './chm/ChmViewer';
 import {
   SEARCH_LIMITS,
   buildPreview,
@@ -254,6 +262,12 @@ const htmlWorkspaceEl = document.getElementById('ml-html-workspace')!;
 const htmlFrameEl = document.getElementById('ml-html-frame') as HTMLIFrameElement;
 const btnHtmlPreviewToggle = document.getElementById('btn-html-preview-toggle') as HTMLButtonElement;
 const btnHtmlOpenBrowser = document.getElementById('btn-html-open-browser') as HTMLButtonElement;
+const chmWorkspaceEl = document.getElementById('ml-chm-workspace')!;
+const chmTocTreeEl = document.getElementById('ml-chm-toc-tree')!;
+const chmFrameEl = document.getElementById('ml-chm-frame') as HTMLIFrameElement;
+const chmTocFilterEl = document.getElementById('ml-chm-toc-filter') as HTMLInputElement | null;
+const btnChmTocToggle = document.getElementById('btn-chm-toc-toggle') as HTMLButtonElement;
+const btnChmExport = document.getElementById('btn-chm-export') as HTMLButtonElement;
 const dropOverlayEl = document.getElementById('ml-drop-overlay')!;
 const codeWorkspaceEl = document.getElementById('ml-code-workspace')!;
 const codeGutterEl = document.getElementById('ml-code-gutter')!;
@@ -386,6 +400,8 @@ function getActiveCleanDocumentText(): string {
   if (tab.format === 'html') {
     return tab.isSourceMode ? codeEditor.value : tab.content;
   }
+  // A view-only tab (a CHM help book) has no text to hand to search, AI or copy.
+  if (isViewOnlyFormat(tab.format)) return '';
   if (tab.format !== 'markdown') {
     return codeEditor.value;
   }
@@ -419,8 +435,8 @@ function captureActiveTabSnapshot(): TabSession {
         to: editor.state.selection.to
       };
     }
-  } else if (tab.format === 'html' && !tab.isSourceMode) {
-    // HTML sandbox preview is read-only; tab.content already holds latest HTML
+  } else if ((tab.format === 'html' && !tab.isSourceMode) || isViewOnlyFormat(tab.format)) {
+    // The HTML sandbox preview is read-only, and so is a help book: tab.content already holds all there is.
   } else {
     tab.content = codeEditor.value;
     tab.selection = {
@@ -453,6 +469,12 @@ function mountActiveTabIntoEditors() {
     htmlWorkspaceEl.classList.add('hidden');
     btnHtmlPreviewToggle.classList.add('hidden');
     btnHtmlOpenBrowser.classList.add('hidden');
+    // The CHM viewer belongs to whichever tab had it: take it down before anything else is shown.
+    unmountChmView();
+    chmWorkspaceEl.classList.add('hidden');
+    btnChmTocToggle.classList.add('hidden');
+    btnChmExport.classList.add('hidden');
+    document.getElementById('btn-code-copy')!.classList.remove('hidden');
 
     if (tab.format === 'markdown') {
       codeBarEl.classList.add('hidden');
@@ -518,6 +540,47 @@ function mountActiveTabIntoEditors() {
         htmlFrameEl.srcdoc = tab.content + selBridgeScript;
         document.getElementById('sb-mode')!.textContent = 'HTML 沙箱预览';
       }
+    } else if (tab.format === 'chm') {
+      // Help book: table of contents beside the page. Nothing here is an editor.
+      frontmatterHost.classList.add('hidden');
+      editorMount.classList.add('hidden');
+      sourceEditor.classList.add('hidden');
+      tableBarEl.classList.add('hidden');
+      codePreviewEl.classList.add('hidden');
+      codeWorkspaceEl.classList.add('hidden');
+
+      codeBarEl.classList.remove('hidden');
+      formatPillEl.textContent = badgeMeta.badge;
+      document.getElementById('btn-code-copy')!.classList.add('hidden');
+      document.getElementById('btn-json-format')!.classList.add('hidden');
+      document.getElementById('btn-json-minify')!.classList.add('hidden');
+      document.getElementById('btn-code-highlight-toggle')!.classList.add('hidden');
+      document.getElementById('btn-code-wrap')!.classList.add('hidden');
+      btnChmTocToggle.classList.remove('hidden');
+      btnChmTocToggle.classList.toggle('active', !chmWorkspaceEl.classList.contains('toc-hidden'));
+      btnChmExport.classList.remove('hidden');
+      btnSourceEl.classList.remove('active');
+      btnSourceEl.disabled = true;
+
+      scrollerEl.classList.add('html-fullbleed');
+      chmWorkspaceEl.classList.remove('hidden');
+      jsonStatusEl.classList.remove('err');
+      jsonStatusEl.classList.add('ok');
+      jsonStatusEl.textContent = `📚 只读帮助文档 · ${tab.chmPages?.length ?? 0} 页 · 页面脚本已禁用`;
+      document.getElementById('sb-mode')!.textContent = badgeMeta.modeLabel;
+
+      if (tab.chmBookId) {
+        mountChmView({
+          tabId: tab.id,
+          bookId: tab.chmBookId,
+          home: tab.chmHome ?? '',
+          pages: tab.chmPages ?? [],
+          root: chmWorkspaceEl,
+          tree: chmTocTreeEl,
+          frame: chmFrameEl,
+          filter: chmTocFilterEl
+        });
+      }
     } else {
       // Dedicated TXT / JSON / Code (JS/TS/YAML/PY/SH) Editable Workspace
       frontmatterHost.classList.add('hidden');
@@ -565,7 +628,9 @@ function mountActiveTabIntoEditors() {
 
 function updateAnnotationStorageBadge(tab: TabSession) {
   const el = document.getElementById('sb-ann-mode')!;
-  if (!supportsInlineAnnotationComment(tab.format)) {
+  if (isViewOnlyFormat(tab.format)) {
+    el.textContent = '批注：不适用（只读文档）';
+  } else if (!supportsInlineAnnotationComment(tab.format)) {
     el.textContent = '批注：外部侧存（零污染锁定）';
   } else {
     el.textContent =
@@ -1084,6 +1149,10 @@ function scheduleSessionPersist() {
     if (!isHydratingTab) {
       captureActiveTabSnapshot();
     }
+    // Tabs come and go between two saves: help books without a tab left are handed back here.
+    releaseUnusedBooks(
+      tabManager.getTabs().map((t) => t.chmBookId).filter((id): id is string => Boolean(id))
+    );
     persistWorkspaceSession().catch(() => {});
   }, 400);
 }
@@ -1231,11 +1300,13 @@ function updateStatsAndOutline() {
     return;
   }
 
-  if (tab.format === 'text' || tab.format === 'html' || tab.format === 'code') {
+  if (tab.format === 'text' || tab.format === 'html' || tab.format === 'code' || tab.format === 'chm') {
     const hint = document.createElement('div');
     hint.className = 'ml-empty-hint';
     hint.textContent =
-      tab.format === 'html'
+      tab.format === 'chm'
+        ? '帮助文档由目录面板导航'
+        : tab.format === 'html'
         ? 'HTML 页面由自带导航或源码视图承载'
         : tab.format === 'code'
           ? '代码文件模式（支持高亮预览与一键复制）'
@@ -1356,6 +1427,8 @@ async function refreshDocTimes(tab: TabSession) {
 // ── File Operations (Multi-Tab Aware) ──
 async function openFileAtPath(path: string, activate = true): Promise<boolean> {
   const fmt = detectDocFormat(path);
+  // A help book has a viewer instead of an editor, so it takes its own way in.
+  if (fmt === 'chm') return openChmFile(path, activate);
   if (fmt === 'unsupported') {
     showToast('暂不支持将 HTML 等非纯文本文档作为编辑格式打开');
     return false;
@@ -1406,7 +1479,82 @@ async function openFileAtPath(path: string, activate = true): Promise<boolean> {
   }
 }
 
+/**
+ * Opens a CHM help book in a read-only tab. The native layer opens the book and hands back an id;
+ * the tab only remembers that id and where the book starts.
+ */
+async function openChmFile(path: string, activate = true, opts: { restoring?: boolean } = {}): Promise<boolean> {
+  const existing = tabManager.findTabByPath(path);
+  // While a session is being restored the tab set is still being assembled: nothing may be
+  // snapshotted or saved until the restored tabs have replaced it.
+  if (activate && !opts.restoring) {
+    captureActiveTabSnapshot();
+    const prevActive = tabManager.getActiveTab();
+    if (prevActive.isDirty && prevActive.filePath) {
+      flushPendingAutoSave(prevActive);
+    }
+  }
+  try {
+    const book = await openChmBook(path);
+    if (existing) {
+      applyChmBook(existing, book);
+      if (activate) switchToTab(existing.id);
+      else renderTabBar();
+      return true;
+    }
+    const dirPath = path.split('/').slice(0, -1).join('/') || '/';
+    const { tab } = tabManager.openOrActivateViewOnlyFile({ filePath: path, dirPath, title: baseName(path), format: 'chm' });
+    applyChmBook(tab, book);
+    if (activate) mountActiveTabIntoEditors();
+    else renderTabBar();
+    if (!opts.restoring) {
+      void refreshFileTree(dirPath);
+      scheduleSessionPersist();
+    }
+    return true;
+  } catch (e) {
+    showToast(`打开失败：${e instanceof Error ? e.message : String(e)}`);
+    return false;
+  }
+}
+
+/**
+ * Writes the whole help book out as ordinary HTML files, so that it can be read page by page in
+ * MarkLite like any other HTML. In a project the files go into a new folder at the project root;
+ * without one, the native layer has the user pick where.
+ */
+async function exportChmBook(): Promise<void> {
+  const tab = tabManager.getActiveTab();
+  if (tab.format !== 'chm' || !tab.chmBookId || !tab.filePath) return;
+  const proj = activeProject();
+  try {
+    // Without a project the native layer asks where to put it, and answers with nothing if that is cancelled.
+    const res = await invokeNative<{ dir?: string; count?: number }>('chmExport', {
+      id: tab.chmBookId,
+      ...(proj ? { destDir: proj.rootPath } : {})
+    });
+    if (!res?.dir) return;
+    showToast(`已导出 ${Number(res.count) || 0} 个文件到 ${res.dir}`);
+    void refreshFileTree(res.dir);
+    // Take the reader straight to where the book starts, as a tab that can be annotated.
+    if (tab.chmHome) void openFileAtPath(`${res.dir}/${tab.chmHome}`, true);
+  } catch (e) {
+    showToast(errorText(e));
+  }
+}
+
+function applyChmBook(tab: TabSession, book: ChmBookInfo): void {
+  tab.chmBookId = book.id;
+  tab.chmHome = book.defaultTopic;
+  tab.chmPages = book.pages;
+}
+
 async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> {
+  // A view-only tab must never reach the file it shows: there is nothing of it in the editor to write.
+  if (isViewOnlyFormat(tab.format)) {
+    if (!silent) showToast('帮助文档是只读的，不能保存');
+    return false;
+  }
   if (tab.id === tabManager.getActiveTab().id) {
     captureActiveTabSnapshot();
   }
@@ -1533,7 +1681,7 @@ async function loadTreeChildren(dir: string): Promise<FileEntry[]> {
   const cached = treeChildrenCache.get(dir);
   if (cached) return cached;
   const entries = await invokeNative<FileEntry[]>('listDir', { path: dir }).catch(() => [] as FileEntry[]);
-  const filtered = filterTreeEntries(Array.isArray(entries) ? entries : [], isEditableFileEntry);
+  const filtered = filterTreeEntries(Array.isArray(entries) ? entries : [], isOpenableFileEntry);
   treeChildrenCache.set(dir, filtered);
   return filtered;
 }
@@ -3332,6 +3480,11 @@ codeEditor.addEventListener('keydown', (e) => handleCodeTabKey(e, codeEditor));
 sourceEditor.addEventListener('keydown', (e) => handleCodeTabKey(e, sourceEditor));
 
 btnHtmlPreviewToggle.addEventListener('click', toggleSourceMode);
+btnChmTocToggle.addEventListener('click', () => {
+  const hidden = chmWorkspaceEl.classList.toggle('toc-hidden');
+  btnChmTocToggle.classList.toggle('active', !hidden);
+});
+btnChmExport.addEventListener('click', () => void exportChmBook());
 btnHtmlOpenBrowser.addEventListener('click', () => {
   const tab = tabManager.getActiveTab();
   if (tab.filePath) {
@@ -4538,6 +4691,17 @@ async function restoreTabsFromEntries(entries: PersistedTabEntry[]): Promise<Tab
       continue;
     }
     if (entry.filePath) {
+      // A help book has no text to re-read: it is opened again as a view-only tab.
+      if (detectDocFormat(entry.filePath) === 'chm') {
+        // The book takes the usual way in, which may have it take over the untouched welcome tab.
+        // So "newly opened" is told by the path, not by the tab id.
+        const openedBefore = Boolean(tabManager.findTabByPath(entry.filePath));
+        if (await openChmFile(entry.filePath, false, { restoring: true })) {
+          const opened = tabManager.findTabByPath(entry.filePath);
+          if (opened && !openedBefore) restoredTabs.push(opened);
+        }
+        continue;
+      }
       try {
         const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', {
           path: entry.filePath

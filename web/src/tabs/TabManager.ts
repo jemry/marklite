@@ -29,6 +29,12 @@ export interface TabSession {
   /** File system times (ms) for the title bar; memory only, re-read from disk, never written to the session. */
   createdAt?: number | null;
   modifiedAt?: number | null;
+  /** Open help book behind a CHM tab. Held in memory only; the book is reopened from `filePath`. */
+  chmBookId?: string;
+  /** Where a CHM tab starts when it has not been turned to a page yet. */
+  chmHome?: string;
+  /** Pages of the CHM book, used as a table of contents when the book has none. */
+  chmPages?: string[];
 }
 
 export interface PersistedTabEntry {
@@ -130,6 +136,44 @@ export class TabManager {
     }
     this.activeTabId = tab.id;
     return tab;
+  }
+
+  /**
+   * A file that has a viewer but no editor, such as a CHM help book.
+   * It carries no text: it is read-only, never dirty, and is reopened from its path.
+   */
+  openOrActivateViewOnlyFile(params: { filePath: string; dirPath: string; title: string; format: 'chm' }): { tab: TabSession; existed: boolean } {
+    const existing = this.findTabByPath(params.filePath);
+    if (existing) {
+      this.activeTabId = existing.id;
+      return { tab: existing, existed: true };
+    }
+    const welcome =
+      this.tabs.length === 1 && this.tabs[0].isWelcome && !this.tabs[0].isDirty && !this.tabs[0].filePath
+        ? this.tabs[0]
+        : null;
+    const tab =
+      welcome ??
+      this.buildTab({
+        title: params.title,
+        format: params.format,
+        rawContent: '',
+        dirPath: params.dirPath,
+        isWelcome: false
+      });
+    // Take the place of an untouched welcome tab so the first file does not leave clutter.
+    tab.filePath = params.filePath;
+    tab.dirPath = params.dirPath;
+    tab.title = params.title;
+    tab.format = params.format;
+    tab.content = '';
+    tab.frontmatter = null;
+    tab.annotations = [];
+    tab.isDirty = false;
+    tab.isWelcome = false;
+    if (!welcome) this.tabs.push(tab);
+    this.activeTabId = tab.id;
+    return { tab, existed: false };
   }
 
   openOrActivateFile(params: {

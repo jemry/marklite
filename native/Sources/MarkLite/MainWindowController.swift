@@ -102,6 +102,7 @@ final class MarkLiteWebView: WKWebView {
         "md", "markdown", "mdx", "mdown", "mkd",
         "txt", "json", "jsonc", "log", "csv", "tsv", "ini", "conf",
         "html", "htm",
+        "chm",
         "js", "mjs", "cjs", "ts", "jsx", "tsx",
         "yaml", "yml", "toml", "xml", "css", "scss",
         "sh", "bash", "zsh", "py", "sql", "java", "swift", "go", "rs"
@@ -265,6 +266,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         let webRoot = MainWindowController.resolveWebRoot()
         cfg.setURLSchemeHandler(LocalWebSchemeHandler(webRoot: webRoot), forURLScheme: "marklite")
+        let chmHandler = ChmSchemeHandler()
+        cfg.setURLSchemeHandler(chmHandler, forURLScheme: ChmBookshelf.scheme)
 
         let wv = MarkLiteWebView(frame: vibrancy.bounds, configuration: cfg)
         wv.autoresizingMask = [.width, .height]
@@ -287,6 +290,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
 
         bridge.webView = wv
         bridge.window = win
+        chmHandler.onPageShown = { [weak self] bookId, page in
+            self?.bridge.emitEvent("chmNavigated", payload: ["id": bookId, "path": page])
+        }
         bridge.onReady = { [weak self] in
             guard let self else { return }
             self.isWebReady = true
@@ -321,7 +327,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             decisionHandler(.allow)
             return
         }
-        if url.scheme == "marklite" || url.scheme == "about" {
+        // "mlchm" pages live in a sandboxed frame and are served from an open help book.
+        if url.scheme == "marklite" || url.scheme == "about" || url.scheme == ChmBookshelf.scheme {
             decisionHandler(.allow)
             return
         }

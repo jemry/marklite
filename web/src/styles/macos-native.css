@@ -648,7 +648,8 @@ html, body {
 .ml-btn-primary:hover { background: var(--mac-accent-hover); }
 
 .ml-app.pop-open .ml-html-workspace,
-.ml-app.pop-open .ml-html-frame {
+.ml-app.pop-open .ml-html-frame,
+.ml-app.pop-open .ml-chm-workspace {
   pointer-events: none !important;
   visibility: hidden !important;
   display: none !important;

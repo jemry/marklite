@@ -160,6 +160,8 @@
             <button class="ml-mini-btn" id="btn-code-copy" title="一键复制当前文档全文">📋 复制全文</button>
             <button class="ml-mini-btn hidden" id="btn-html-preview-toggle" title="在安全沙箱网页预览与 HTML 源码间切换">🌐 网页预览</button>
             <button class="ml-mini-btn hidden" id="btn-html-open-browser" title="在系统默认浏览器中打开此 HTML">↗ 浏览器打开</button>
+            <button class="ml-mini-btn hidden" id="btn-chm-toc-toggle" title="显示或隐藏帮助文档的目录">📖 目录</button>
+            <button class="ml-mini-btn hidden" id="btn-chm-export" title="把整本帮助文档导出成普通 HTML 文件（保留样式和图片）">⤓ 导出 HTML</button>
             <button class="ml-mini-btn" id="btn-json-format" title="格式化为 2 空格标准缩进">✨ 格式化</button>
             <button class="ml-mini-btn" id="btn-json-minify" title="压缩为单行紧凑 JSON">📦 压缩</button>
             <button class="ml-mini-btn" id="btn-code-highlight-toggle" title="切换彩色语法高亮只读预览与编辑">👁 高亮预览</button>
@@ -185,6 +187,31 @@
               sandbox="allow-scripts"
               referrerpolicy="no-referrer"
               title="HTML 安全沙箱预览"
+            ></iframe>
+          </div>
+
+          <!-- CHM Help Book: table of contents + sandboxed page frame (no scripts, read-only) -->
+          <div class="ml-chm-workspace hidden" id="ml-chm-workspace">
+            <aside class="ml-chm-toc" id="ml-chm-toc" aria-label="帮助文档目录">
+              <div class="ml-chm-toc-head">
+                <input
+                  class="ml-chm-toc-filter"
+                  id="ml-chm-toc-filter"
+                  type="search"
+                  placeholder="筛选目录"
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label="筛选目录"
+                />
+              </div>
+              <div class="ml-chm-toc-tree" id="ml-chm-toc-tree"></div>
+            </aside>
+            <iframe
+              class="ml-chm-frame"
+              id="ml-chm-frame"
+              sandbox=""
+              referrerpolicy="no-referrer"
+              title="CHM 帮助文档"
             ></iframe>
           </div>
 

@@ -10,6 +10,9 @@ MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT/n
 SWIFT_SOURCES=(
   "$ROOT/native/Sources/MarkLite/FileTimes.swift"
   "$ROOT/native/Sources/MarkLite/UpdateChecker.swift"
+  "$ROOT/native/Sources/MarkLite/ChmLzx.swift"
+  "$ROOT/native/Sources/MarkLite/ChmFile.swift"
+  "$ROOT/native/Sources/MarkLite/ChmBookshelf.swift"
   "$ROOT/native/Sources/MarkLite/WebBridge.swift"
   "$ROOT/native/Sources/MarkLite/MainWindowController.swift"
   "$ROOT/native/Sources/MarkLite/main.swift"
