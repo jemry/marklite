@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuToggleSource() { mainController?.sendMenuAction("toggleSource") }
     @objc private func menuPrevTab() { mainController?.sendMenuAction("prevTab") }
     @objc private func menuNextTab() { mainController?.sendMenuAction("nextTab") }
+    @objc private func menuNavBack() { mainController?.sendMenuAction("navBack") }
+    @objc private func menuNavForward() { mainController?.sendMenuAction("navForward") }
     @objc private func menuSettings() { ensureMainController().sendMenuAction("settings") }
     @objc private func menuCheckForUpdates() { ensureMainController().sendMenuAction("checkForUpdates") }
     @objc private func menuSelectAll() {
@@ -122,6 +124,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let nextTabItem = NSMenuItem(title: "下一个标签页", action: #selector(menuNextTab), keyEquivalent: "]")
         nextTabItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(nextTabItem)
+        viewMenu.addItem(.separator())
+        let navBackItem = NSMenuItem(title: "后退到上一个访问标签", action: #selector(menuNavBack), keyEquivalent: "[")
+        navBackItem.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(navBackItem)
+        let navForwardItem = NSMenuItem(title: "前进到下一个访问标签", action: #selector(menuNavForward), keyEquivalent: "]")
+        navForwardItem.keyEquivalentModifierMask = [.command]
+        viewMenu.addItem(navForwardItem)
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 

@@ -19,12 +19,27 @@
         <button class="ml-tb-btn" id="btn-new" title="新建标签页 (⌘T / ⌘N)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
+        <span class="ml-tb-sep"></span>
+        <button type="button" class="ml-tb-btn ml-tb-nav-btn" id="btn-tab-back" title="暂无后退记录 (⌘[)" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button type="button" class="ml-tb-btn ml-tb-nav-btn" id="btn-tab-forward" title="暂无前进记录 (⌘])" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
       </div>
 
       <div class="ml-tb-center" id="ml-drag-region">
         <button class="ml-dir-crumb hidden" id="doc-dir-crumb" title="点击在 Finder 中定位此文件"></button>
-        <span class="ml-doc-title" id="doc-title">欢迎使用.md</span>
+        <span class="ml-doc-title-wrap" id="doc-title-wrap" title="点击重命名文档">
+          <span class="ml-doc-title" id="doc-title">欢迎使用.md</span>
+          <span class="ml-doc-title-edit-ico" aria-hidden="true">✎</span>
+        </span>
+        <input type="text" class="ml-doc-title-input hidden" id="doc-title-input" spellcheck="false" autocomplete="off" aria-label="重命名文档" />
         <span class="ml-doc-dot" id="doc-dirty-dot" title="有未保存更改"></span>
+        <span class="ml-title-sync-pill hidden" id="doc-title-sync-pill">
+          <button type="button" class="ml-title-sync-btn" id="btn-sync-title-name" title="将文件名同步为当前标题"></button>
+          <button type="button" class="ml-title-sync-dismiss" id="btn-dismiss-title-sync" title="本次忽略">✕</button>
+        </span>
         <span class="ml-doc-times hidden" id="doc-times"></span>
         <button class="ml-copy-path-btn hidden" id="btn-copy-path" title="复制完整文件路径">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -171,6 +186,7 @@
 
         <!-- Editor Scrollable Viewport -->
         <div class="ml-editor-scroller" id="ml-editor-scroller">
+          <div class="ml-editor-caret hidden" id="ml-editor-caret" aria-hidden="true"></div>
           <!-- Markdown Mode: Frontmatter + WYSIWYG TipTap + Markdown Source -->
           <div class="ml-editor-container hidden" id="ml-frontmatter-host"></div>
           <article class="ml-editor-container" id="ml-editor-mount"></article>
