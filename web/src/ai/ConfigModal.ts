@@ -878,6 +878,7 @@ function renderShortcutsAndHistoryCards(
         { label: '保存当前文档并记录快照', keys: ['⌘', 'S'] },
         { label: '关闭当前标签页', keys: ['⌘', 'W'] },
         { label: '顺序切换相邻标签页', keys: ['⌃', '⇥'] },
+        { label: '后退 / 前进到之前访问的标签页', keys: ['⌘', '[ / ]'] },
         { label: '直达第 1 ~ 9 个标签页', keys: ['⌘', '1~9'] }
       ]
     },
