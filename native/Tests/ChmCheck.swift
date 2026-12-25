@@ -24,6 +24,10 @@ struct ChmCheck {
         try testPublishedRawBlockExample()
         try testVerbatimBlock()
         try testSyntheticBook(dir)
+        try testMultiResetIntervalBook(dir)
+        try testTruncatedAndCorruptLzxRecovery(dir)
+        try testHardeningAndLongFilenames(dir)
+        try testWindowsPathsAndHomeTopic(dir)
         try testRejectedFiles(dir)
         try testRealBookIfGiven()
 
@@ -383,6 +387,324 @@ struct ChmCheck {
 
     private static func int64(_ value: Int) -> [UInt8] { littleEndian(value) + littleEndian(0) }
 
+    private static func int64Raw(_ value: UInt64) -> [UInt8] {
+        (0..<8).map { UInt8((value >> ($0 * 8)) & 0xFF) }
+    }
+
+    // MARK: - Regression tests for v0.4.0 fixes
+
+    /// Multi-reset-interval (>64 KiB) CHM book: E8 header appears only once at offset 0 and
+    /// `e8FileSize` must carry into the 2nd reset interval without consuming block header bits.
+    private static func testMultiResetIntervalBook(_ dir: URL) throws {
+        let frame = LzxDecoder.frameSize // 32 KiB
+        let intervalBytes = frame * 2    // 64 KiB (2 frames per reset interval)
+        let tailSize = 512
+        let totalSize = intervalBytes + tailSize
+
+        // First 64 KiB: safe ASCII filler (no 0xE8 byte).
+        let firstIntervalData = [UInt8](repeating: UInt8(ascii: "A"), count: intervalBytes)
+
+        // Second interval (at uncompressed offset 65536): 512 bytes with a CALL instruction at +16.
+        var secondIntervalStored = [UInt8](repeating: UInt8(ascii: "B"), count: tailSize)
+        let callStreamPos = intervalBytes + 16
+        let originalRelOperand = 42
+        secondIntervalStored[16] = 0xE8
+        secondIntervalStored.replaceSubrange(17...20, with: Self.littleEndian(callStreamPos + originalRelOperand))
+        var secondIntervalExpected = secondIntervalStored
+        secondIntervalExpected.replaceSubrange(17...20, with: Self.littleEndian(originalRelOperand))
+
+        // Build the LZX stream across two reset intervals:
+        // Interval 0 (offset 0): E8 header (1 + 32 bits) + two 32 KiB uncompressed blocks.
+        let s0 = LzxTestStream()
+        s0.write(1, 1)
+        s0.write(totalSize >> 16, 16)
+        s0.write(totalSize & 0xFFFF, 16)
+        // Frame 0 (32 KiB)
+        s0.write(3, 3); s0.write(frame, 24)
+        s0.startRawData()
+        s0.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + Array(firstIntervalData[0..<frame]))
+        let frame1Offset = s0.bytes.count
+        // Frame 1 (32 KiB)
+        s0.write(3, 3); s0.write(frame, 24)
+        s0.startRawData()
+        s0.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + Array(firstIntervalData[frame..<intervalBytes]))
+        let interval0Bytes = s0.bytes
+        let interval1Offset = interval0Bytes.count
+        expectEqual(interval1Offset & 1, 0, "第二个重置间隔起点字节对齐")
+
+        // Interval 1 (offset = interval1Offset > 0): NO E8 header, starts directly with block header!
+        let s1 = LzxTestStream()
+        s1.write(3, 3); s1.write(tailSize, 24)
+        s1.startRawData()
+        s1.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + secondIntervalStored)
+        let content = interval0Bytes + s1.bytes
+
+        var control: [UInt8] = []
+        control += Self.int32(6)
+        control += [UInt8]("LZXC".utf8)
+        control += Self.int32(2)         // version 2 (units of 32 KiB)
+        control += Self.int32(2)         // reset interval: 2 frames (64 KiB)
+        control += Self.int32(2)         // window: 64 KiB
+        control += Self.int32(1)
+        control += Self.int32(0)
+
+        var table: [UInt8] = []
+        table += Self.int32(2) + Self.int32(3) + Self.int32(8) + Self.int32(40)
+        table += Self.int64(totalSize) + Self.int64(content.count) + Self.int64(frame)
+        table += Self.int64(0) + Self.int64(frame1Offset) + Self.int64(interval1Offset)
+
+        let transform = "::DataSpace/Storage/MSCompressed/Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"
+        let entries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, table.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + table.count, content.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/part1.html", 1, 0, 64),
+            .init("/part2.bin", 1, intervalBytes, tailSize)
+        ]
+        let built = ChmSample.build(entries: entries, sectionZeroData: control + table + content)
+        let url = dir.appendingPathComponent("multi-interval.chm")
+        try Data(built.bytes).write(to: url)
+
+        let book = try ChmFile(path: url.path)
+        expectEqual(try book.data(for: "part2.bin"), Data(secondIntervalExpected),
+                    "多重置间隔（>64 KiB）：第 2 间隔正确解压且继承 e8FileSize 还原 CALL 指令")
+        expectEqual(try book.data(for: "part1.html"), Data(firstIntervalData[0..<64]),
+                    "多重置间隔：读完第 2 间隔后回读第 1 间隔仍正确")
+        expectEqual(try book.data(for: "part2.bin"), Data(secondIntervalExpected),
+                    "多重置间隔：回读第 1 间隔后再次读第 2 间隔 E8 还原仍正确")
+    }
+
+    /// Truncated LZX stream must fail with `.corrupt` rather than returning zero-filled bytes,
+    /// and a mid-stream failure / invalid reset table entry must not corrupt subsequent reads.
+    private static func testTruncatedAndCorruptLzxRecovery(_ dir: URL) throws {
+        let part1 = [UInt8]("<html><body>first-ok</body></html>".utf8)
+        let s = LzxTestStream()
+        s.write(0, 1) // no E8
+        s.write(3, 3); s.write(part1.count, 24)
+        s.startRawData()
+        s.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + part1 + (part1.count & 1 == 1 ? [0] : []))
+        let content = s.bytes
+
+        var control: [UInt8] = []
+        control += Self.int32(6) + [UInt8]("LZXC".utf8) + Self.int32(2) + Self.int32(1) + Self.int32(1) + Self.int32(1) + Self.int32(0)
+
+        var table: [UInt8] = []
+        table += Self.int32(2) + Self.int32(1) + Self.int32(8) + Self.int32(40)
+        table += Self.int64(part1.count + 32) + Self.int64(content.count) + Self.int64(LzxDecoder.frameSize)
+        table += Self.int64(0)
+
+        let transform = "::DataSpace/Storage/MSCompressed/Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"
+        let entries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, table.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + table.count, content.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/ok.html", 1, 0, part1.count),
+            .init("/truncated.html", 1, part1.count, 32)
+        ]
+        let built = ChmSample.build(entries: entries, sectionZeroData: control + table + content)
+        let truncUrl = dir.appendingPathComponent("truncated.chm")
+        try Data(built.bytes).write(to: truncUrl)
+
+        let truncBook = try ChmFile(path: truncUrl.path)
+        expectEqual(try truncBook.data(for: "ok.html"), Data(part1), "截断流前半段有效条目可读")
+        expectError("corrupt", "被截断的压缩条目不得静默补零，必须报 corrupt") {
+            _ = try truncBook.data(for: "truncated.html")
+        }
+        expectEqual(try truncBook.data(for: "ok.html"), Data(part1), "截断报错后重读有效条目状态未损坏")
+
+        // Mid-frame corruption in 2nd interval: interval 0 is a full 32 KiB frame, interval 1 is truncated mid-raw-block.
+        let frame = LzxDecoder.frameSize
+        let frame0 = [UInt8](repeating: UInt8(ascii: "Z"), count: frame)
+        let s0 = LzxTestStream()
+        s0.write(0, 1)
+        s0.write(3, 3); s0.write(frame, 24)
+        s0.startRawData()
+        s0.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + frame0)
+        let i0Bytes = s0.bytes
+
+        // Interval 1 claims a 200-byte raw block but only supplies 10 bytes of data.
+        let sBad = LzxTestStream()
+        sBad.write(3, 3); sBad.write(200, 24)
+        sBad.startRawData()
+        sBad.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + [UInt8](repeating: 0x41, count: 10))
+        let badContent = i0Bytes + sBad.bytes
+
+        var badTable: [UInt8] = []
+        badTable += Self.int32(2) + Self.int32(2) + Self.int32(8) + Self.int32(40)
+        badTable += Self.int64(frame + 200) + Self.int64(badContent.count) + Self.int64(frame)
+        badTable += Self.int64(0) + Self.int64(i0Bytes.count)
+
+        let midEntries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, badTable.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + badTable.count, badContent.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/good.html", 1, 0, 64),
+            .init("/bad.html", 1, frame, 200)
+        ]
+        let midBuilt = ChmSample.build(entries: midEntries, sectionZeroData: control + badTable + badContent)
+        let midUrl = dir.appendingPathComponent("mid-corrupt.chm")
+        try Data(midBuilt.bytes).write(to: midUrl)
+
+        let midBook = try ChmFile(path: midUrl.path)
+        expectError("corrupt", "第 2 间隔帧中损坏抛 corrupt") { _ = try midBook.data(for: "bad.html") }
+        expectEqual(try midBook.data(for: "good.html"), Data(frame0[0..<64]),
+                    "第 2 间隔解压失败后已重置输出缓存，后续读第 1 间隔仍准确")
+
+        // Odd resetTable[1] offset must be rejected with corrupt.
+        var oddTable: [UInt8] = []
+        oddTable += Self.int32(2) + Self.int32(2) + Self.int32(8) + Self.int32(40)
+        oddTable += Self.int64(frame + 16) + Self.int64(badContent.count) + Self.int64(frame)
+        oddTable += Self.int64(0) + Self.int64(i0Bytes.count + 1)
+        let oddEntries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, oddTable.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + oddTable.count, badContent.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/bad-odd.html", 1, frame, 16)
+        ]
+        let oddBuilt = ChmSample.build(entries: oddEntries, sectionZeroData: control + oddTable + badContent)
+        let oddUrl = dir.appendingPathComponent("odd-reset.chm")
+        try Data(oddBuilt.bytes).write(to: oddUrl)
+        let oddBook = try ChmFile(path: oddUrl.path)
+        expectError("corrupt", "奇数 resetTable 偏移被拒绝") { _ = try oddBook.data(for: "bad-odd.html") }
+    }
+
+    /// PMGL varint nameLength (>=128 UTF-8 bytes), varint overflow, invalid quickref,
+    /// directoryStart+directoryLength overflow, and OOM / zip-bomb entry length caps.
+    private static func testHardeningAndLongFilenames(_ dir: URL) throws {
+        // 1. Long Chinese path (>128 UTF-8 bytes, ~50 Chinese chars = 150 UTF-8 bytes).
+        let longName = "中文超长目录路径测试" + String(repeating: "接口文档说明", count: 8) + ".html"
+        expect(longName.utf8.count >= 128, "长中文文件名 UTF-8 字节数 >= 128")
+        let longBody = [UInt8]("<html><body>long-name-ok</body></html>".utf8)
+        let afterBody = [UInt8]("<html><body>after-long-ok</body></html>".utf8)
+        let uncompressed = longBody + afterBody
+
+        let s = LzxTestStream()
+        s.write(0, 1)
+        s.write(3, 3); s.write(uncompressed.count, 24)
+        s.startRawData()
+        s.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + uncompressed + (uncompressed.count & 1 == 1 ? [0] : []))
+        let content = s.bytes
+
+        var control: [UInt8] = []
+        control += Self.int32(6) + [UInt8]("LZXC".utf8) + Self.int32(2) + Self.int32(1) + Self.int32(1) + Self.int32(1) + Self.int32(0)
+        var table: [UInt8] = []
+        table += Self.int32(2) + Self.int32(1) + Self.int32(8) + Self.int32(40)
+        table += Self.int64(uncompressed.count) + Self.int64(content.count) + Self.int64(LzxDecoder.frameSize)
+        table += Self.int64(0)
+
+        let transform = "::DataSpace/Storage/MSCompressed/Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"
+        let entries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, table.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + table.count, content.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/" + longName, 1, 0, longBody.count),
+            .init("/after.html", 1, longBody.count, afterBody.count),
+            // Zip-bomb entry (> 256 MiB) and out-of-storedSize entry.
+            .init("/bomb.bin", 1, 0, 300 << 20),
+            .init("/oversize.bin", 1, 0, uncompressed.count + 128)
+        ]
+        let built = ChmSample.build(entries: entries, sectionZeroData: control + table + content)
+        let longUrl = dir.appendingPathComponent("long-and-bomb.chm")
+        try Data(built.bytes).write(to: longUrl)
+
+        let book = try ChmFile(path: longUrl.path)
+        expectEqual(try book.data(for: longName), Data(longBody), "UTF-8 >=128 字节的长中文路径正确解出")
+        expectEqual(try book.data(for: "after.html"), Data(afterBody), "长路径之后的目录条目未失步")
+        expectError("corrupt", "超过 256 MiB 单条目上限的 zip-bomb 被拒绝") { _ = try book.data(for: "bomb.bin") }
+        expectError("corrupt", "超过 ResetTable storedSize 的条目在分配前被拒绝") { _ = try book.data(for: "oversize.bin") }
+
+        // 2. Crafted >9-byte 0x80 varint run in PMGL chunk must throw corrupt instead of wrapping.
+        var varintOverflowBytes = built.bytes
+        let pmglAt = 0x78 + 0x54
+        // Overwrite first entry start (pmglAt + 0x14) with 10 continuation bytes 0x80 + 0x01.
+        let badVarint: [UInt8] = [UInt8](repeating: 0x80, count: 10) + [0x01]
+        varintOverflowBytes.replaceSubrange((pmglAt + 0x14)..<(pmglAt + 0x14 + badVarint.count), with: badVarint)
+        let varintUrl = dir.appendingPathComponent("varint-overflow.chm")
+        try Data(varintOverflowBytes).write(to: varintUrl)
+        expectError("corrupt", "超过 9 字节的 0x80 varint 被拒绝") { _ = try ChmFile(path: varintUrl.path) }
+
+        // 3. Invalid quickref > chunkLen - 0x14 must throw corrupt.
+        var badQuickref = built.bytes
+        badQuickref.replaceSubrange((pmglAt + 4)..<(pmglAt + 8), with: Self.int32(0x2000))
+        let quickrefUrl = dir.appendingPathComponent("bad-quickref.chm")
+        try Data(badQuickref).write(to: quickrefUrl)
+        expectError("corrupt", "越界的 PMGL quickref 大小被拒绝") { _ = try ChmFile(path: quickrefUrl.path) }
+
+        // 4. Signed 64-bit overflow in directoryStart + directoryLength must throw corrupt without trapping.
+        var dirOverflow = built.bytes
+        dirOverflow.replaceSubrange(0x48..<0x50, with: Self.int64Raw(UInt64(Int.max) - 16))
+        dirOverflow.replaceSubrange(0x50..<0x58, with: Self.int64Raw(64))
+        let dirOverflowUrl = dir.appendingPathComponent("dir-overflow.chm")
+        try Data(dirOverflow).write(to: dirOverflowUrl)
+        expectError("corrupt", "directoryStart + directoryLength 整数溢出被拒绝") { _ = try ChmFile(path: dirOverflowUrl.path) }
+    }
+
+    /// Windows backslash paths in `.hhc` / links / entries and `homeTopic()` `#fragment` & traversal safety.
+    private static func testWindowsPathsAndHomeTopic(_ dir: URL) throws {
+        let sitemap = """
+        <html><body><UL>
+        <LI><OBJECT type="text/sitemap"><param name="Name" value="越界路径"><param name="Local" value="../../outside.html"></OBJECT>
+        <LI><OBJECT type="text/sitemap"><param name="Name" value="入门"><param name="Local" value="html\\intro.htm#top"></OBJECT>
+        </UL></body></html>
+        """
+        let sitemapBytes = [UInt8](sitemap.utf8)
+        let introBytes = [UInt8]("<html><body>intro</body></html>".utf8)
+        let detailBytes = [UInt8]("<html><body>detail</body></html>".utf8)
+        let picBytes = [UInt8]([0x89, 0x50, 0x4E, 0x47])
+        let winEntryBytes = [UInt8]("<html><body>win</body></html>".utf8)
+        let uncompressed = sitemapBytes + introBytes + detailBytes + picBytes + winEntryBytes
+
+        let s = LzxTestStream()
+        s.write(0, 1)
+        s.write(3, 3); s.write(uncompressed.count, 24)
+        s.startRawData()
+        s.writeRaw([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] + uncompressed + (uncompressed.count & 1 == 1 ? [0] : []))
+        let content = s.bytes
+
+        var control: [UInt8] = []
+        control += Self.int32(6) + [UInt8]("LZXC".utf8) + Self.int32(2) + Self.int32(1) + Self.int32(1) + Self.int32(1) + Self.int32(0)
+        var table: [UInt8] = []
+        table += Self.int32(2) + Self.int32(1) + Self.int32(8) + Self.int32(40)
+        table += Self.int64(uncompressed.count) + Self.int64(content.count) + Self.int64(LzxDecoder.frameSize)
+        table += Self.int64(0)
+
+        let oIntro = sitemapBytes.count
+        let oDetail = oIntro + introBytes.count
+        let oPic = oDetail + detailBytes.count
+        let oWin = oPic + picBytes.count
+
+        let transform = "::DataSpace/Storage/MSCompressed/Transform/{7FC28940-9D31-11D0-9B27-00A0C91E9C7C}/InstanceData/ResetTable"
+        let entries: [ChmSample.Entry] = [
+            .init(transform, 0, control.count, table.count),
+            .init("::DataSpace/Storage/MSCompressed/Content", 0, control.count + table.count, content.count),
+            .init("::DataSpace/Storage/MSCompressed/ControlData", 0, 0, control.count),
+            .init("/book.hhc", 1, 0, sitemapBytes.count),
+            .init("/html/intro.htm", 1, oIntro, introBytes.count),
+            .init("/html/sub/detail.htm", 1, oDetail, detailBytes.count),
+            .init("/img/pic.png", 1, oPic, picBytes.count),
+            .init("/win\\nested.htm", 1, oWin, winEntryBytes.count)
+        ]
+        let built = ChmSample.build(entries: entries, sectionZeroData: control + table + content)
+        let url = dir.appendingPathComponent("windows-paths.chm")
+        try Data(built.bytes).write(to: url)
+
+        let book = try ChmFile(path: url.path)
+        expectEqual(book.homeTopic(), "html/intro.htm",
+                    "homeTopic 跳过不存在的穿越路径，并将反斜杠与 #fragment 解析为书内合法路径")
+        expectEqual(book.resolve("html\\intro.htm#top", relativeTo: ""), "html/intro.htm",
+                    "resolve 规范化 Windows 反斜杠并剥离 #fragment")
+        expectEqual(book.resolve("..\\..\\img\\pic.png", relativeTo: "html\\sub\\detail.htm"), "img/pic.png",
+                    "resolve 支持反斜杠相对路径与上级目录折叠")
+        expectEqual(book.resolve("..\\..\\outside.html", relativeTo: "html\\intro.htm"), nil,
+                    "resolve 不返回书外路径")
+
+        let exportDir = dir.appendingPathComponent("export-win", isDirectory: true)
+        _ = try book.exportFiles(to: exportDir)
+        let exportedWinFile = exportDir.appendingPathComponent("win").appendingPathComponent("nested.htm")
+        expect(FileManager.default.fileExists(atPath: exportedWinFile.path),
+               "exportFiles 将条目中的 Windows 反斜杠规范化为子目录")
+    }
+
     // MARK: - Files that must be refused
 
     private static func testRejectedFiles(_ dir: URL) throws {
@@ -546,10 +868,10 @@ private enum ChmSample {
         let directoryStart = 0x78
         let chunkSize = 0x1000
         let directoryLength = 0x54 + chunkSize
-        let encoded = entries.enumerated().map { index, entry -> [UInt8] in
-            var record: [UInt8] = [UInt8(entry.name.utf8.count)]
+        let encoded = entries.enumerated().map { _, entry -> [UInt8] in
+            var record: [UInt8] = varint(entry.name.utf8.count)
             record += Array(entry.name.utf8)
-            record.append(UInt8(entry.section))
+            record += varint(entry.section)
             record += varint(entry.offset)
             record += varint(entry.length)
             return record

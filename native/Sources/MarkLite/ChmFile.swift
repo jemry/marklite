@@ -47,6 +47,8 @@ final class ChmFile {
 
     /// Decoded output is kept up to this size; beyond it only the LZX window is carried along.
     static let cacheLimit = 64 << 20
+    /// Upper bound for a single entry allocation to guard against crafted zip-bomb lengths.
+    static let maxEntrySize = 256 << 20
 
     let filePath: String
     private let bytes: [UInt8]
@@ -71,10 +73,11 @@ final class ChmFile {
         guard version == 3 else { throw ChmError.unsupported("目录版本 \(version)，目前只支持版本 3") }
         let directoryStart = readInt64(0x48)
         let directoryLength = readInt64(0x50)
-        guard directoryStart > 0, directoryLength > 0, directoryStart + directoryLength <= bytes.count else {
+        let (directoryEnd, dirOverflow) = directoryStart.addingReportingOverflow(directoryLength)
+        guard directoryStart > 0, directoryLength > 0, !dirOverflow, directoryEnd <= bytes.count else {
             throw ChmError.corrupt("目录位置越界")
         }
-        sectionDataStart = directoryStart + directoryLength
+        sectionDataStart = directoryEnd
         try readDirectory(start: directoryStart, length: directoryLength)
         guard !entries.isEmpty else { throw ChmError.corrupt("目录为空") }
         try setupCompression()
@@ -150,11 +153,15 @@ final class ChmFile {
         var planned: [(entry: Entry, url: URL)] = []
         var seen = Set<String>()
         for entry in entries {
-            guard !entry.name.isEmpty, !entry.name.hasSuffix("/"), !entry.name.hasPrefix("::DataSpace") else { continue }
+            guard !entry.name.isEmpty,
+                  !entry.name.hasSuffix("/"),
+                  !entry.name.hasSuffix("\\"),
+                  !entry.name.hasPrefix("::DataSpace") else { continue }
             // A name is the book's own doing and may not be trusted. Resolve it like a path, but
             // never let it climb out: ".." at the root goes nowhere.
             var parts: [String] = []
-            for part in entry.name.split(separator: "/") where part != "." {
+            let normalizedName = entry.name.replacingOccurrences(of: "\\", with: "/")
+            for part in normalizedName.split(separator: "/") where part != "." {
                 if part == ".." {
                     if !parts.isEmpty { parts.removeLast() }
                 } else {
@@ -203,12 +210,14 @@ final class ChmFile {
     // MARK: - Directory
 
     private func readDirectory(start: Int, length: Int) throws {
-        guard start + 0x14 <= bytes.count, bytes[start] == 0x49, bytes[start + 1] == 0x54 else {
+        guard start + 0x14 <= bytes.count,
+              bytes[start] == 0x49, bytes[start + 1] == 0x54,
+              bytes[start + 2] == 0x53, bytes[start + 3] == 0x50 else {
             throw ChmError.corrupt("目录头不是 ITSP")
         }
         let headerLength = readInt32(start + 8)
         let chunkSize = readInt32(start + 0x10)
-        guard headerLength >= 0x14, headerLength < length, chunkSize > 0 else {
+        guard headerLength >= 0x14, headerLength < length, chunkSize >= 0x14 else {
             throw ChmError.corrupt("目录块大小无效")
         }
         let directoryEnd = start + length
@@ -217,50 +226,65 @@ final class ChmFile {
             let isLeaf = bytes[at] == 0x50 && bytes[at + 1] == 0x4D && bytes[at + 2] == 0x47 && bytes[at + 3] == 0x4C
             let isBranch = bytes[at] == 0x50 && bytes[at + 1] == 0x4D && bytes[at + 2] == 0x47 && bytes[at + 3] == 0x49
             guard isLeaf || isBranch else { break }
+            let (rawChunkEnd, chunkOverflow) = at.addingReportingOverflow(chunkSize)
+            let chunkEnd = chunkOverflow ? directoryEnd : min(rawChunkEnd, directoryEnd)
+            let chunkLen = chunkEnd - at
             if isLeaf {
                 // The quickref area at the end of a chunk holds an index into the entries before it.
                 let quickref = readInt32(at + 4)
+                guard quickref >= 0, quickref <= chunkLen - 0x14 else {
+                    throw ChmError.corrupt("目录块索引区大小无效")
+                }
                 var cursor = at + 0x14
-                let end = min(at + chunkSize, directoryEnd) - quickref
+                let end = chunkEnd - quickref
                 while cursor < end {
-                    let nameLength = Int(bytes[cursor])
-                    cursor += 1
-                    guard nameLength > 0, cursor + nameLength + 3 <= end else { break }
-                    let rawName = Array(bytes[cursor..<(cursor + nameLength)])
-                    cursor += nameLength
-                    let section = Int(bytes[cursor])
-                    cursor += 1
-                    let (offset, afterOffset) = readVarint(cursor, limit: end)
-                    let (size, afterSize) = readVarint(afterOffset, limit: end)
-                    guard size >= 0, offset >= 0 else { throw ChmError.corrupt("目录条目无效") }
+                    let (nameLength, afterNameLen) = try readVarint(cursor, limit: end)
+                    guard nameLength > 0 else { break }
+                    let (nameEnd, nameOverflow) = afterNameLen.addingReportingOverflow(nameLength)
+                    guard !nameOverflow, nameEnd <= end else {
+                        throw ChmError.corrupt("目录条目名称越界")
+                    }
+                    let rawName = Array(bytes[afterNameLen..<nameEnd])
+                    let (section, afterSection) = try readVarint(nameEnd, limit: end)
+                    let (offset, afterOffset) = try readVarint(afterSection, limit: end)
+                    let (size, afterSize) = try readVarint(afterOffset, limit: end)
+                    guard section >= 0, size >= 0, offset >= 0 else { throw ChmError.corrupt("目录条目无效") }
                     cursor = afterSize
                     let name = ChmFile.decodeName(rawName)
                     guard !name.isEmpty else { continue }
-                    let entry = Entry(name: name.hasPrefix("/") ? String(name.dropFirst()) : name,
-                                     section: section, offset: offset, length: size)
-                    if let previous = index[entry.name.lowercased()] { entries[previous] = entry }
+                    let stripped = name.hasPrefix("/") ? String(name.dropFirst()) : name
+                    let entry = Entry(name: stripped, section: section, offset: offset, length: size)
+                    let key = stripped.replacingOccurrences(of: "\\", with: "/").lowercased()
+                    if let previous = index[key] { entries[previous] = entry }
                     else {
-                        index[entry.name.lowercased()] = entries.count
+                        index[key] = entries.count
                         entries.append(entry)
                     }
                 }
             }
-            at += chunkSize
+            if chunkOverflow { break }
+            at = rawChunkEnd
         }
     }
 
     /// Reads a variable-length integer: 7 bits per byte, most significant group first,
     /// the top bit set on every byte but the last.
-    private func readVarint(_ at: Int, limit: Int) -> (Int, Int) {
+    private func readVarint(_ at: Int, limit: Int) throws -> (Int, Int) {
         var value = 0
         var cursor = at
+        var count = 0
         while cursor < limit {
             let byte = Int(bytes[cursor])
             cursor += 1
+            count += 1
+            // 9 * 7 = 63 bits, the exact non-negative range of a 64-bit signed Int.
+            if count > 9 || value > (Int.max >> 7) {
+                throw ChmError.corrupt("目录变长整数溢出")
+            }
             value = (value << 7) | (byte & 0x7F)
-            if byte & 0x80 == 0 { break }
+            if byte & 0x80 == 0 { return (value, cursor) }
         }
-        return (value, cursor)
+        throw ChmError.corrupt("目录变长整数被截断")
     }
 
     private func readInt32(_ at: Int) -> Int { ChmFile.int32(bytes, at) }
@@ -300,10 +324,13 @@ final class ChmFile {
         let version = ChmFile.int32(c, 8)
         // Version 1 stores the window and the reset interval in bytes; version 2 in units of 32 KiB.
         let unit = version >= 2 ? LzxDecoder.frameSize : 1
-        let rawWindow = ChmFile.int32(c, 16) * unit
-        let rawInterval = ChmFile.int32(c, 12) * unit
-        guard rawWindow > 0, rawWindow.nonzeroBitCount == 1 else {
-            throw ChmError.corrupt("LZX 窗口大小无效：\(rawWindow)")
+        let (rawWindow, windowOverflow) = ChmFile.int32(c, 16).multipliedReportingOverflow(by: unit)
+        let (rawInterval, intervalOverflow) = ChmFile.int32(c, 12).multipliedReportingOverflow(by: unit)
+        guard !windowOverflow, rawWindow > 0, rawWindow.nonzeroBitCount == 1 else {
+            throw ChmError.corrupt("LZX 窗口大小无效")
+        }
+        guard !intervalOverflow, rawInterval >= 0 else {
+            throw ChmError.corrupt("LZX 重置间隔无效")
         }
         let windowBits = rawWindow.trailingZeroBitCount
 
@@ -318,7 +345,12 @@ final class ChmFile {
         let width = ChmFile.int32(t, 8)
         let storedSize = ChmFile.int64(t, 16)
         let storedBlock = ChmFile.int64(t, 32)
-        guard count > 0, count < 1 << 21, width == 4 || width == 8, t.count >= 40 + count * width else {
+        guard count > 0, count < 1 << 21, width == 4 || width == 8, storedSize >= 0, storedBlock >= 0 else {
+            throw ChmError.corrupt("LZX 重置表头无效")
+        }
+        let (tableBytesNeeded, tableMulOverflow) = count.multipliedReportingOverflow(by: width)
+        let (tableEndOffset, tableAddOverflow) = 40.addingReportingOverflow(tableBytesNeeded)
+        guard !tableMulOverflow, !tableAddOverflow, t.count >= tableEndOffset else {
             throw ChmError.corrupt("LZX 重置表头无效")
         }
         var table: [Int] = []
@@ -327,48 +359,108 @@ final class ChmFile {
             let at = 40 + i * width
             table.append(width == 8 ? ChmFile.int64(t, at) : ChmFile.int32(t, at))
         }
-        guard table[0] == 0, zip(table, table.dropFirst()).allSatisfy({ $0 <= $1 }) else {
+        guard table[0] == 0, table.allSatisfy({ $0 >= 0 }), zip(table, table.dropFirst()).allSatisfy({ $0 <= $1 }) else {
             throw ChmError.corrupt("LZX 重置表条目不是递增的")
         }
-        let streamStart = sectionDataStart + content.offset
-        let streamEnd = min(sectionDataStart + content.offset + content.length, bytes.count)
+        let (streamStart, ssOverflow) = sectionDataStart.addingReportingOverflow(content.offset)
+        let (streamEndRaw, seOverflow) = streamStart.addingReportingOverflow(content.length)
+        guard !ssOverflow, !seOverflow, streamStart >= 0, streamStart <= bytes.count else {
+            throw ChmError.corrupt("LZX 数据位置越界")
+        }
+        let streamEnd = min(streamEndRaw, bytes.count)
         guard streamStart < streamEnd else { throw ChmError.corrupt("LZX 数据位置越界") }
         resetTable = table
-        blockSize = storedBlock > 0 ? storedBlock : LzxDecoder.frameSize
+        let candidateBlock = storedBlock > 0 ? storedBlock : LzxDecoder.frameSize
+        guard candidateBlock > 0, candidateBlock % LzxDecoder.frameSize == 0 else {
+            throw ChmError.corrupt("LZX 帧块大小无效：\(candidateBlock)")
+        }
+        blockSize = candidateBlock
         // The reset table has one entry per frame, but the decoder state only restarts
         // every `resetInterval` frames (the help compiler uses 2).
         let interval = rawInterval > 0 ? rawInterval : blockSize
-        guard interval % blockSize == 0 else { throw ChmError.corrupt("LZX 重置间隔无效：\(interval)") }
+        guard interval > 0, interval % blockSize == 0 else { throw ChmError.corrupt("LZX 重置间隔无效：\(interval)") }
         resetInterval = interval
-        streamSize = max(storedSize, entries.filter { $0.section == 1 }.map { $0.offset + $0.length }.max() ?? 0)
-        lzx = try LzxDecoder(stream: Array(bytes[streamStart..<streamEnd]), windowBits: windowBits)
+        if storedSize > 0 {
+            hasStoredStreamSize = true
+            streamSize = storedSize
+        } else {
+            hasStoredStreamSize = false
+            var inferredSize = 0
+            for entry in entries where entry.section == 1 {
+                let (end, ov) = entry.offset.addingReportingOverflow(entry.length)
+                guard !ov, end >= 0 else { throw ChmError.corrupt("压缩流条目偏移溢出：\(entry.name)") }
+                if end > inferredSize { inferredSize = end }
+            }
+            streamSize = inferredSize
+        }
+        do {
+            lzx = try LzxDecoder(stream: Array(bytes[streamStart..<streamEnd]), windowBits: windowBits)
+        } catch let error as LzxError {
+            throw ChmError.unsupported("不支持的 LZX 参数：\(error)")
+        }
     }
 
     private var streamSize = 0
+    private var hasStoredStreamSize = false
     /// Bytes of uncompressed output between two reset points (an integer number of frames).
     private var resetInterval = 0
 
     private func sectionZeroData(_ entry: Entry) throws -> Data {
-        let start = sectionDataStart + entry.offset
-        guard start >= 0, start + entry.length <= bytes.count else { throw ChmError.corrupt("数据段越界：\(entry.name)") }
-        return Data(bytes[start..<(start + entry.length)])
+        guard entry.offset >= 0, entry.length >= 0, entry.length <= ChmFile.maxEntrySize else {
+            throw ChmError.corrupt("数据段大小无效：\(entry.name)")
+        }
+        let (start, startOverflow) = sectionDataStart.addingReportingOverflow(entry.offset)
+        let (end, endOverflow) = start.addingReportingOverflow(entry.length)
+        guard !startOverflow, !endOverflow, start >= 0, end <= bytes.count else {
+            throw ChmError.corrupt("数据段越界：\(entry.name)")
+        }
+        return Data(bytes[start..<end])
     }
 
     private func data(for entry: Entry) throws -> Data {
+        guard entry.offset >= 0, entry.length >= 0, entry.length <= ChmFile.maxEntrySize else {
+            throw ChmError.corrupt("条目大小无效：\(entry.name)")
+        }
+        let (entryEnd, endOverflow) = entry.offset.addingReportingOverflow(entry.length)
+        guard !endOverflow else {
+            throw ChmError.corrupt("条目偏移溢出：\(entry.name)")
+        }
         if entry.section == 0 { return try sectionZeroData(entry) }
         guard entry.section == 1, let lzx else { throw ChmError.corrupt("条目所在段无效：\(entry.name)") }
+        if hasStoredStreamSize {
+            guard entryEnd <= streamSize else {
+                throw ChmError.corrupt("条目超出压缩流范围：\(entry.name)")
+            }
+        }
+        if entry.length == 0 { return Data() }
         // Callers only deal in ChmError: a broken LZX stream is one way for a book to be broken.
         do {
-            try decode(from: entry.offset, through: entry.offset + entry.length)
+            try decode(from: entry.offset, through: entryEnd)
         } catch let error as LzxError {
+            lzx.output.reset()
             if case .endOfStream = error { throw ChmError.corrupt("压缩数据不完整：\(entry.name)") }
             throw ChmError.corrupt((error as? LocalizedError)?.errorDescription ?? "LZX 解压失败：\(entry.name)")
+        } catch {
+            lzx.output.reset()
+            throw error
+        }
+        guard lzx.output.endPosition >= entryEnd else {
+            lzx.output.reset()
+            throw ChmError.corrupt("压缩数据不完整：\(entry.name)")
+        }
+        guard entry.offset >= lzx.output.base else {
+            lzx.output.reset()
+            throw ChmError.corrupt("压缩数据缓存不足：\(entry.name)")
         }
         var out = [UInt8](repeating: 0, count: entry.length)
         out.withUnsafeMutableBufferPointer { buffer in
-            let from = max(entry.offset, lzx.output.base)
-            let to = min(entry.offset + entry.length, lzx.output.endPosition)
-            if from < to { lzx.output.copy(into: buffer, at: from - entry.offset, from: from, length: to - from) }
+            lzx.output.copy(into: buffer, at: 0, from: entry.offset, length: entry.length)
+        }
+        if lzx.output.endPosition != streamSize
+            && (lzx.output.endPosition % blockSize != 0 || lzx.output.endPosition % resetInterval != 0) {
+            lzx.output.reset()
+        } else if lzx.output.count > ChmFile.cacheLimit {
+            lzx.output.discardFront(keeping: lzx.windowSize)
         }
         return Data(out)
     }
@@ -379,16 +471,41 @@ final class ChmFile {
         // Decoding only goes forward. A page that starts before the cached range can only be
         // served by reading the stream again from its first reset entry.
         if start < lzx.output.base { lzx.output.reset() }
+        if lzx.output.endPosition < end && lzx.output.endPosition != streamSize
+            && (lzx.output.endPosition % blockSize != 0 || lzx.output.endPosition % resetInterval != 0) {
+            lzx.output.reset()
+        }
         while lzx.output.endPosition < end {
             let before = lzx.output.endPosition
             let framesPerEntry = blockSize / LzxDecoder.frameSize
-            let entryIndex = (before / blockSize) / (resetInterval / blockSize) * (resetInterval / blockSize)
-            guard entryIndex < resetTable.count, framesPerEntry > 0 else { break }
-            let limit = min(entryIndex * blockSize + resetInterval, streamSize)
-            try lzx.decode(from: resetTable[entryIndex], upTo: limit)
-            if lzx.output.endPosition == before { break }
+            let blocksPerInterval = resetInterval / blockSize
+            guard framesPerEntry > 0, blocksPerInterval > 0 else { break }
+            let entryIndex = (before / blockSize) / blocksPerInterval * blocksPerInterval
+            guard entryIndex < resetTable.count else { break }
+            let (entryByteStart, mulOverflow) = entryIndex.multipliedReportingOverflow(by: blockSize)
+            guard !mulOverflow, entryByteStart == before else {
+                lzx.output.reset()
+                throw ChmError.corrupt("LZX 解压位置未对齐")
+            }
+            let resetOffset = resetTable[entryIndex]
+            guard resetOffset >= 0, resetOffset < lzx.streamLength, (resetOffset & 1) == 0 else {
+                lzx.output.reset()
+                throw ChmError.corrupt("LZX 重置表偏移无效")
+            }
+            let (intervalEnd, addOverflow) = entryByteStart.addingReportingOverflow(resetInterval)
+            let limit = addOverflow ? streamSize : min(intervalEnd, streamSize)
+            do {
+                try lzx.decode(from: resetOffset, upTo: limit)
+            } catch {
+                lzx.output.reset()
+                throw error
+            }
+            if lzx.output.endPosition == before || lzx.output.endPosition < limit { break }
         }
-        if lzx.output.count > ChmFile.cacheLimit { lzx.output.discardFront(keeping: lzx.windowSize) }
+        if lzx.output.count > ChmFile.cacheLimit {
+            let keep = max(lzx.windowSize, lzx.output.endPosition - start)
+            lzx.output.discardFront(keeping: keep)
+        }
     }
 
     // MARK: - Lookup
@@ -402,20 +519,24 @@ final class ChmFile {
     func resolve(_ target: String, relativeTo page: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        let filePart = target.range(of: "#").map { String(target[..<$0.lowerBound]) } ?? target
-        guard !filePart.isEmpty else { return lookup(page)?.name }
+        let rawFilePart = target.range(of: "#").map { String(target[..<$0.lowerBound]) } ?? target
+        let filePart = rawFilePart.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\", with: "/")
+        let normalizedPage = page.replacingOccurrences(of: "\\", with: "/")
+        guard !filePart.isEmpty else { return lookup(normalizedPage)?.name }
         guard !filePart.contains("://"), !filePart.lowercased().hasPrefix("mailto:") else { return nil }
         // Join first, fold "." and ".." afterwards: folding too early would lose a leading "..".
         let joined: String
         if filePart.hasPrefix("/") {
             joined = filePart
         } else {
-            let directory = page.split(separator: "/").dropLast().map(String.init)
+            let directory = normalizedPage.split(separator: "/").dropLast().map(String.init)
             joined = (directory + [filePart]).joined(separator: "/")
         }
         let candidate = normalized(joined)
         for name in [candidate, candidate + ".html", candidate + ".htm", candidate + "/index.html"] where !name.isEmpty {
-            if let entry = lookup(name), !entry.name.hasSuffix("/") { return entry.name }
+            if let entry = lookup(name), !entry.name.hasSuffix("/"), !entry.name.hasSuffix("\\") {
+                return entry.name
+            }
         }
         return nil
     }
@@ -423,6 +544,7 @@ final class ChmFile {
     private func normalized(_ name: String) -> String {
         var text = name.trimmingCharacters(in: .whitespaces)
         if let decoded = text.removingPercentEncoding { text = decoded }
+        text = text.replacingOccurrences(of: "\\", with: "/")
         var parts: [String] = []
         for part in text.split(separator: "/") {
             if part == "." { continue }
@@ -437,7 +559,11 @@ final class ChmFile {
     func homeTopic() -> String {
         func firstPage(_ nodes: [TocNode]) -> String? {
             for node in nodes {
-                if !node.path.isEmpty, ChmFile.isPage(node.path) { return node.path }
+                if !node.path.isEmpty,
+                   let resolved = resolve(node.path, relativeTo: ""),
+                   ChmFile.isPage(resolved) {
+                    return resolved.replacingOccurrences(of: "\\", with: "/")
+                }
                 if let below = firstPage(node.children) { return below }
             }
             return nil
@@ -448,9 +574,14 @@ final class ChmFile {
     private func pickDefaultTopic() -> String {
         let preferred = ["index.html", "index.htm", "default.html", "default.htm"]
         for name in preferred {
-            if let entry = lookup(name), entry.length > 0 { return entry.name }
+            if let entry = lookup(name), entry.length > 0 {
+                return entry.name.replacingOccurrences(of: "\\", with: "/")
+            }
         }
-        return entries.first { $0.section == 1 && ChmFile.isPage($0.name) }?.name ?? ""
+        return entries.first {
+            let norm = $0.name.replacingOccurrences(of: "\\", with: "/")
+            return $0.section == 1 && ChmFile.isPage(norm) && !norm.split(separator: "/").contains("..")
+        }?.name.replacingOccurrences(of: "\\", with: "/") ?? ""
     }
 
     /// Whether `name` is a help page rather than an image, a stylesheet and so on.

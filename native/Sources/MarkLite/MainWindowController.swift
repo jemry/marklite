@@ -2,8 +2,68 @@ import AppKit
 import Foundation
 import WebKit
 
+/// Thread-safe registry of canonical root directories authorized for `marklite://local-doc/`
+/// asset requests from sandboxed local HTML previews.
+final class LocalDocAccessRegistry {
+    static let shared = LocalDocAccessRegistry()
+
+    private static let htmlExtensions: Set<String> = ["html", "htm", "xhtml"]
+
+    private let lock = NSLock()
+    private var authorizedRoots: Set<String> = []
+
+    /// Canonicalizes a directory URL by resolving symlinks and standardizing `..` components.
+    static func canonicalDirectoryPath(for url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// Authorizes `url` (a directory) and its descendants for `marklite://local-doc/` reads.
+    func authorizeDirectory(url: URL) {
+        let canonical = Self.canonicalDirectoryPath(for: url)
+        guard !canonical.isEmpty, canonical != "/" else { return }
+        lock.lock()
+        authorizedRoots.insert(canonical)
+        lock.unlock()
+    }
+
+    func authorizeDirectory(path: String) {
+        guard !path.isEmpty else { return }
+        authorizeDirectory(url: URL(fileURLWithPath: path, isDirectory: true))
+    }
+
+    /// Authorizes the parent directory of `url` when it points to an HTML document.
+    func authorizeHtmlDocumentParent(url: URL) {
+        let ext = url.pathExtension.lowercased()
+        guard Self.htmlExtensions.contains(ext) else { return }
+        authorizeDirectory(url: url.deletingLastPathComponent())
+    }
+
+    func authorizeHtmlDocumentParent(path: String) {
+        guard !path.isEmpty else { return }
+        authorizeHtmlDocumentParent(url: URL(fileURLWithPath: path))
+    }
+
+    /// Returns true only when `candidate` (resolved through symlinks) lies inside an authorized root.
+    func isAuthorized(fileURL candidate: URL) -> Bool {
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+        lock.lock()
+        let roots = authorizedRoots
+        lock.unlock()
+        for root in roots {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if resolved.hasPrefix(prefix) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
     private let webRoot: URL
+    private let taskLock = NSLock()
+    private var activeTasks: Set<ObjectIdentifier> = []
+    private var stoppedTasks: Set<ObjectIdentifier> = []
     private static let allowedLocalAssetExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"
     ]
@@ -20,8 +80,11 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        beginTask(urlSchemeTask)
+        defer { endTask(urlSchemeTask) }
+
         guard let url = urlSchemeTask.request.url else {
-            urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 400))
+            fail(urlSchemeTask, code: 400)
             return
         }
 
@@ -33,7 +96,7 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
             let ext = candidate.pathExtension.lowercased()
             guard Self.allowedLocalAssetExtensions.contains(ext) else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                fail(urlSchemeTask, code: 403)
                 return
             }
             fileUrl = candidate
@@ -46,20 +109,21 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             let ext = candidate.pathExtension.lowercased()
             let rootPrefix = draftRoot.path.hasSuffix("/") ? draftRoot.path : draftRoot.path + "/"
             guard candidate.path.hasPrefix(rootPrefix), Self.allowedLocalAssetExtensions.contains(ext) else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                fail(urlSchemeTask, code: 403)
                 return
             }
             fileUrl = candidate
         } else if url.host == "local-doc" {
             let rawPath = url.path
             guard rawPath.hasPrefix("/") else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                fail(urlSchemeTask, code: 403)
                 return
             }
-            let candidate = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let candidate = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL
             let ext = candidate.pathExtension.lowercased()
-            guard Self.allowedHtmlPreviewAssetExtensions.contains(ext) else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+            guard Self.allowedHtmlPreviewAssetExtensions.contains(ext),
+                  LocalDocAccessRegistry.shared.isAuthorized(fileURL: candidate) else {
+                fail(urlSchemeTask, code: 403)
                 return
             }
             fileUrl = candidate
@@ -69,16 +133,17 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             let candidate = webRoot.appendingPathComponent(String(relPath.dropFirst())).standardizedFileURL
             let rootPrefix = webRoot.path.hasSuffix("/") ? webRoot.path : webRoot.path + "/"
             guard candidate.path == webRoot.path || candidate.path.hasPrefix(rootPrefix) else {
-                urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 403))
+                fail(urlSchemeTask, code: 403)
                 return
             }
             fileUrl = candidate
         }
 
         guard let data = try? Data(contentsOf: fileUrl) else {
-            urlSchemeTask.didFailWithError(NSError(domain: "MarkLite", code: 404))
+            fail(urlSchemeTask, code: 404)
             return
         }
+        guard !isTaskStopped(urlSchemeTask) else { return }
         let mime = mimeType(for: fileUrl.pathExtension.lowercased())
         let response = URLResponse(
             url: url,
@@ -87,11 +152,48 @@ final class LocalWebSchemeHandler: NSObject, WKURLSchemeHandler {
             textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil
         )
         urlSchemeTask.didReceive(response)
+        guard !isTaskStopped(urlSchemeTask) else { return }
         urlSchemeTask.didReceive(data)
+        guard !isTaskStopped(urlSchemeTask) else { return }
         urlSchemeTask.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let key = ObjectIdentifier(urlSchemeTask)
+        taskLock.lock()
+        if activeTasks.contains(key) {
+            stoppedTasks.insert(key)
+        }
+        taskLock.unlock()
+    }
+
+    private func beginTask(_ task: WKURLSchemeTask) {
+        let key = ObjectIdentifier(task)
+        taskLock.lock()
+        activeTasks.insert(key)
+        stoppedTasks.remove(key)
+        taskLock.unlock()
+    }
+
+    private func endTask(_ task: WKURLSchemeTask) {
+        let key = ObjectIdentifier(task)
+        taskLock.lock()
+        activeTasks.remove(key)
+        stoppedTasks.remove(key)
+        taskLock.unlock()
+    }
+
+    private func isTaskStopped(_ task: WKURLSchemeTask) -> Bool {
+        let key = ObjectIdentifier(task)
+        taskLock.lock()
+        defer { taskLock.unlock() }
+        return stoppedTasks.contains(key)
+    }
+
+    private func fail(_ task: WKURLSchemeTask, code: Int) {
+        guard !isTaskStopped(task) else { return }
+        task.didFailWithError(NSError(domain: "MarkLite", code: code))
+    }
 
     private func mimeType(for ext: String) -> String {
         switch ext {
@@ -412,6 +514,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
+                LocalDocAccessRegistry.shared.authorizeDirectory(path: path)
                 if isWebReady {
                     bridge.emitEvent("openFolder", payload: ["path": path])
                 } else if !pendingFilePaths.contains(path) {
@@ -429,6 +532,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKNaviga
                 continue
             }
             guard ext.isEmpty || MarkLiteWebView.supportedDocExtensions.contains(ext) else { continue }
+            LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(path: path)
             if isWebReady {
                 bridge.emitEvent("openFile", payload: ["path": path])
             } else if !pendingFilePaths.contains(path) {

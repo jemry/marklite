@@ -322,6 +322,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             do {
                 let rawData = try Data(contentsOf: url)
+                LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                 let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
                 let content = String(data: rawData, encoding: .utf8)
                     ?? String(data: rawData, encoding: gb18030)
@@ -344,6 +345,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let url = URL(fileURLWithPath: path)
             do {
                 try FileTimes.writePreservingCreationDate(content, to: url)
+                LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                 var result: [String: Any] = ["ok": true]
                 result.merge(FileTimes.times(atPath: path)) { _, new in new }
                 resolve(id: id, ok: true, data: result)
@@ -372,6 +374,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let fm = FileManager.default
             var entries: [[String: Any]] = []
             if let items = try? fm.contentsOfDirectory(at: dirUrl, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                LocalDocAccessRegistry.shared.authorizeDirectory(url: dirUrl)
                 for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
                     let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     entries.append([
@@ -397,6 +400,9 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.allowedContentTypes = types
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, !panel.urls.isEmpty {
+                    for url in panel.urls {
+                        LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
+                    }
                     let paths = panel.urls.map(\.path)
                     self?.resolve(id: id, ok: true, data: [
                         "path": paths[0],
@@ -414,6 +420,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.allowsMultipleSelection = false
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
+                    LocalDocAccessRegistry.shared.authorizeDirectory(url: url)
                     self?.resolve(id: id, ok: true, data: ["path": url.path])
                 } else {
                     self?.resolve(id: id, ok: true, data: [:])
@@ -439,6 +446,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
+                    LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                     self?.resolve(id: id, ok: true, data: [
                         "path": url.path,
                         "name": url.lastPathComponent,
@@ -641,6 +649,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 resolve(id: id, ok: false, data: "项目目录不存在")
                 return
             }
+            LocalDocAccessRegistry.shared.authorizeDirectory(path: root)
             fsWatcher.start(root: root)
             resolve(id: id, ok: true, data: ["ok": true])
 
@@ -742,6 +751,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
                     try? html.write(to: url, atomically: true, encoding: .utf8)
+                    LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                     self?.resolve(id: id, ok: true, data: ["ok": true])
                 } else {
                     self?.resolve(id: id, ok: true, data: ["ok": false])
@@ -967,6 +977,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 Result { () -> [String: Any] in
                     let directory = ChmFile.exportDirectory(forBookAt: book.filePath, below: root)
                     let count = try book.exportFiles(to: URL(fileURLWithPath: directory, isDirectory: true))
+                    LocalDocAccessRegistry.shared.authorizeDirectory(path: directory)
                     return ["dir": directory, "count": count]
                 },
                 id: id,

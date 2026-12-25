@@ -272,6 +272,7 @@ final class LzxDecoder {
     let windowBits: Int
     let windowSize: Int
     let output = LzxOutput()
+    var streamLength: Int { stream.count }
 
     private let stream: [UInt8]
     private let slots: Int
@@ -315,6 +316,9 @@ final class LzxDecoder {
     /// until the uncompressed stream reaches `limit`. `output.endPosition` must be the uncompressed
     /// offset that the reset entry starts at.
     func decode(from offset: Int, upTo limit: Int) throws {
+        guard offset >= 0, offset <= stream.count, (offset & 1) == 0 else {
+            throw LzxError.corrupt("LZX 重置偏移无效：\(offset)")
+        }
         reader = LzxBitReader(data: stream, start: offset, end: stream.count)
         r0 = 1
         r1 = 1
@@ -323,11 +327,15 @@ final class LzxDecoder {
         blockType = 0
         mainTree.resetLengths()
         lengthTree.resetLengths()
-        e8FileSize = 0
-        if reader.read(1) == 1 {
-            let high = reader.read(16)
-            let low = reader.read(16)
-            e8FileSize = Int32(bitPattern: (high << 16) | low)
+        // The 1-bit Intel E8 header (plus optional 32-bit file size) appears only once at the
+        // very start of the LZX stream; subsequent reset intervals inherit `e8FileSize`.
+        if offset == 0 {
+            e8FileSize = 0
+            if reader.read(1) == 1 {
+                let high = reader.read(16)
+                let low = reader.read(16)
+                e8FileSize = Int32(bitPattern: (high << 16) | low)
+            }
         }
         while output.endPosition < limit {
             let frameStart = output.endPosition
@@ -359,7 +367,7 @@ final class LzxDecoder {
                 try decodeTokens(limit: frameEnd - output.endPosition)
             }
         }
-        if e8FileSize != 0 && frameEnd - frameStart > 10 && frameStart < 1 << 30 {
+        if e8FileSize > 0 && frameEnd - frameStart > 10 && frameStart < 1 << 30 {
             undoCallTranslation(from: frameStart, to: frameEnd)
         }
     }
