@@ -22,10 +22,16 @@
 .ProseMirror {
   outline: none;
   color: var(--doc-ink);
-  font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
   font-size: 15.5px;
   line-height: 1.72;
   min-height: 60vh;
+}
+.ProseMirror.ml-custom-caret {
+  caret-color: transparent;
+}
+.ProseMirror br.ProseMirror-trailingBreak {
+  line-height: 1;
 }
 
 .ProseMirror p.is-editor-empty:first-child::before {

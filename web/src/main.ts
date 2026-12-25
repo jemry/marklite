@@ -114,6 +114,7 @@ import {
   remapPath,
   remapSessionEntry,
   resolveCreateDir,
+  validateEntryName,
   type EntryKind
 } from './projects/FileOps';
 import {
@@ -158,6 +159,18 @@ import {
   serializeSliceToPlainText
 } from './editor/CleanClipboard';
 import { SmartSelectAllExtension } from './editor/SmartSelectAll';
+import {
+  EditorTabBehaviorExtension,
+  TRAILING_PARAGRAPH_META,
+  focusNewMarkdownTitle,
+  isSelectionInLeadingH1
+} from './editor/EditorTabBehavior';
+import { attachEditorCaretOverlay, type EditorCaretController } from './editor/EditorCaretOverlay';
+import {
+  evaluateTitleFilenameSync,
+  getFilenameExtension,
+  getFilenameStem
+} from './editor/TitleFilenameSync';
 import {
   appendVersionSnapshot,
   computeLineDiff,
@@ -229,8 +242,12 @@ type TreeEdit =
 let pendingTreeEdit: TreeEdit | null = null;
 let isHydratingTab = false;
 let isCodeHighlightMode = false;
-/** Transaction meta for the placeholder paragraph appended by a click below the last block. */
-const TRAILING_PARAGRAPH_META = 'mlTrailingParagraph';
+let isEditorComposing = false;
+let wasSelectionInLeadingH1 = false;
+let isRenamingActiveFile = false;
+const dismissedTitleSyncH1 = new Map<string, string>();
+let pendingTitleSyncSuggestion: { tabId: string; targetName: string; h1: string } | null = null;
+let isInlineDocTitleEditing = false;
 
 let activeStreamId: string | null = null;
 let lastAiOutput = '';
@@ -248,16 +265,24 @@ let findActiveIdx = -1;
 // ── DOM References ──
 const appEl = document.getElementById('app')!;
 const docDirCrumbEl = document.getElementById('doc-dir-crumb')!;
+const docTitleWrapEl = document.getElementById('doc-title-wrap')!;
 const docTitleEl = document.getElementById('doc-title')!;
+const docTitleInputEl = document.getElementById('doc-title-input') as HTMLInputElement;
+const docTitleSyncPillEl = document.getElementById('doc-title-sync-pill')!;
+const btnSyncTitleNameEl = document.getElementById('btn-sync-title-name') as HTMLButtonElement;
+const btnDismissTitleSyncEl = document.getElementById('btn-dismiss-title-sync') as HTMLButtonElement;
 const copyPathBtnEl = document.getElementById('btn-copy-path')!;
 const docTimesEl = document.getElementById('doc-times')!;
 const dirtyDotEl = document.getElementById('doc-dirty-dot')!;
+const btnTabBackEl = document.getElementById('btn-tab-back') as HTMLButtonElement;
+const btnTabForwardEl = document.getElementById('btn-tab-forward') as HTMLButtonElement;
 const tabsListEl = document.getElementById('ml-tabs-list')!;
 const tabMenuEl = document.getElementById('ml-tab-menu')!;
 const newTabPopEl = document.getElementById('ml-new-tab-pop')!;
 const sidebarEl = document.getElementById('ml-sidebar')!;
 const copilotEl = document.getElementById('ml-copilot')!;
 const scrollerEl = document.getElementById('ml-editor-scroller')!;
+const editorCaretEl = document.getElementById('ml-editor-caret')!;
 const frontmatterHost = document.getElementById('ml-frontmatter-host')!;
 const editorMount = document.getElementById('ml-editor-mount')!;
 const sourceEditor = document.getElementById('ml-source-editor') as HTMLTextAreaElement;
@@ -325,6 +350,8 @@ function showToast(msg: string) {
   }, 2400);
 }
 
+let caretOverlay: EditorCaretController | null = null;
+
 // ── TipTap ProseMirror Editor (shared single instance across Markdown tabs) ──
 const editor = new Editor({
   element: editorMount,
@@ -347,6 +374,7 @@ const editor = new Editor({
     AiMarkdownCompatExtension,
     CleanClipboardExtension,
     SmartSelectAllExtension,
+    EditorTabBehaviorExtension,
     Markdown.configure({
       html: true,
       tightLists: true,
@@ -366,16 +394,53 @@ const editor = new Editor({
     tab.isWelcome = false;
     markTabDirty(tab, true);
     updateStatsAndOutline();
+    onMarkdownTitleMaybeChanged(tab);
+    caretOverlay?.scheduleUpdate(true);
   },
   onSelectionUpdate: () => {
     updateSelectionStatsUI();
     const tab = tabManager.getActiveTab();
     if (tab.format !== 'markdown' || tab.isSourceMode) {
+      wasSelectionInLeadingH1 = false;
       tableBarEl.classList.add('hidden');
+      caretOverlay?.hide();
       return;
     }
+    const nowInLeadingH1 = isSelectionInLeadingH1(editor.state);
+    if (wasSelectionInLeadingH1 && !nowInLeadingH1) {
+      void flushAutoRenameForTab(tab);
+    }
+    wasSelectionInLeadingH1 = nowInLeadingH1;
     updateFocusBlock();
     tableBarEl.classList.toggle('hidden', !editor.isActive('table'));
+    caretOverlay?.scheduleUpdate(true);
+  }
+});
+
+caretOverlay = attachEditorCaretOverlay({
+  editor,
+  scrollerEl,
+  caretEl: editorCaretEl,
+  isMarkdownRichActive: () => {
+    const t = tabManager.getActiveTab();
+    return t.format === 'markdown' && !t.isSourceMode;
+  }
+});
+
+editor.view.dom.addEventListener('compositionstart', () => {
+  isEditorComposing = true;
+});
+editor.view.dom.addEventListener('compositionend', () => {
+  isEditorComposing = false;
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    refreshTitleSyncUI(tab);
+  }
+});
+editor.view.dom.addEventListener('blur', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    void flushAutoRenameForTab(tab);
   }
 });
 
@@ -462,7 +527,9 @@ function mountActiveTabIntoEditors() {
     const tab = tabManager.getActiveTab();
     isCodeHighlightMode = false;
 
+    cancelInlineDocTitleRename();
     docTitleEl.textContent = tab.title;
+    updateDocTitleInteractiveState(tab);
     dirtyDotEl.classList.toggle('dirty', tab.isDirty);
     if (tab.dirPath) currentDirPath = tab.dirPath;
     updatePathBreadcrumb(tab);
@@ -634,6 +701,13 @@ function mountActiveTabIntoEditors() {
     }
 
     updateAnnotationStorageBadge(tab);
+    refreshTitleSyncUI(tab);
+    wasSelectionInLeadingH1 = tab.format === 'markdown' && !tab.isSourceMode && isSelectionInLeadingH1(editor.state);
+    if (tab.format === 'markdown' && !tab.isSourceMode) {
+      caretOverlay?.scheduleUpdate(false);
+    } else {
+      caretOverlay?.hide();
+    }
     renderTabBar({ ensureActiveVisible: true });
     renderAnnotationsSidebar();
     updateStatsAndOutline();
@@ -757,7 +831,35 @@ function renderTabBar(opts?: { ensureActiveVisible?: boolean }) {
   }
 
   document.getElementById('sb-tabs-count')!.textContent = `${tabs.length} 个标签`;
+  updateTabNavButtons();
 }
+
+function updateTabNavButtons() {
+  const backTab = tabManager.peekBackTab();
+  const fwdTab = tabManager.peekForwardTab();
+  btnTabBackEl.disabled = !backTab;
+  btnTabBackEl.title = backTab ? `后退到 ${backTab.title} (⌘[)` : '暂无后退记录 (⌘[)';
+  btnTabForwardEl.disabled = !fwdTab;
+  btnTabForwardEl.title = fwdTab ? `前进到 ${fwdTab.title} (⌘])` : '暂无前进记录 (⌘])';
+}
+
+function navigateTabHistory(direction: 'back' | 'forward') {
+  const canMove = direction === 'back' ? tabManager.canGoBack() : tabManager.canGoForward();
+  if (!canMove) return;
+  const current = tabManager.getActiveTab();
+  captureActiveTabSnapshot();
+  if (current.isDirty && current.filePath) {
+    flushPendingAutoSave(current);
+  }
+  void flushAutoRenameForTab(current);
+  const next = direction === 'back' ? tabManager.goBack() : tabManager.goForward();
+  if (!next) return;
+  mountActiveTabIntoEditors();
+  scheduleSessionPersist();
+}
+
+btnTabBackEl.addEventListener('click', () => navigateTabHistory('back'));
+btnTabForwardEl.addEventListener('click', () => navigateTabHistory('forward'));
 
 function closeTabMenu() {
   if (tabMenuEl.classList.contains('hidden') && !tabMenuTargetId) return;
@@ -897,6 +999,7 @@ function switchToTab(tabId: string) {
   if (current.isDirty && current.filePath) {
     flushPendingAutoSave(current);
   }
+  void flushAutoRenameForTab(current);
   tabManager.activateTab(tabId);
   mountActiveTabIntoEditors();
   scheduleSessionPersist();
@@ -1474,6 +1577,9 @@ async function openFileAtPath(path: string, activate = true): Promise<boolean> {
     if (prevActive.isDirty && prevActive.filePath) {
       flushPendingAutoSave(prevActive);
     }
+    if (activate) {
+      void flushAutoRenameForTab(prevActive);
+    }
 
     const res = await invokeNative<{ content: string; name: string; dir: string }>('readFile', { path });
     let sidecarItems: AnnotationItem[] = [];
@@ -1519,6 +1625,9 @@ async function openChmFile(path: string, activate = true, opts: { restoring?: bo
     const prevActive = tabManager.getActiveTab();
     if (prevActive.isDirty && prevActive.filePath) {
       flushPendingAutoSave(prevActive);
+    }
+    if (activate) {
+      void flushAutoRenameForTab(prevActive);
     }
   }
   try {
@@ -1696,8 +1805,292 @@ async function saveTabToDisk(tab: TabSession, silent = false): Promise<boolean> 
 }
 
 async function saveCurrentFile(silent = false) {
+  const active = tabManager.getActiveTab();
+  if (!silent) {
+    await flushAutoRenameForTab(active);
+  }
   await saveTabToDisk(tabManager.getActiveTab(), silent);
 }
+
+// ── Title ↔ Filename Synchronization & Inline Titlebar Rename ──
+function canInlineRenameTab(tab: TabSession): boolean {
+  return !tab.isWelcome && !isViewOnlyFormat(tab.format);
+}
+
+function updateDocTitleInteractiveState(tab: TabSession) {
+  const editable = canInlineRenameTab(tab);
+  docTitleWrapEl.classList.toggle('readonly', !editable);
+  docTitleWrapEl.title = editable ? '点击重命名文档' : tab.title;
+}
+
+function refreshTitleSyncUI(tab: TabSession) {
+  if (tab.id !== tabManager.getActiveTab().id || isInlineDocTitleEditing) {
+    docTitleSyncPillEl.classList.add('hidden');
+    pendingTitleSyncSuggestion = null;
+    return;
+  }
+  const plan = evaluateTitleFilenameSync({
+    format: tab.format,
+    currentTitle: tab.title,
+    filePath: tab.filePath,
+    autoCreated: tab.autoCreated,
+    isWelcome: tab.isWelcome,
+    markdownBody: tab.content,
+    dismissedForH1: dismissedTitleSyncH1.get(tab.id) ?? null
+  });
+  if (plan.kind === 'suggest') {
+    pendingTitleSyncSuggestion = { tabId: tab.id, targetName: plan.targetName, h1: plan.h1 };
+    btnSyncTitleNameEl.textContent = `↻ 同步为「${plan.targetName}」`;
+    btnSyncTitleNameEl.title = `将文件名重命名为 ${plan.targetName}`;
+    docTitleSyncPillEl.classList.remove('hidden');
+  } else {
+    pendingTitleSyncSuggestion = null;
+    docTitleSyncPillEl.classList.add('hidden');
+  }
+}
+
+function onMarkdownTitleMaybeChanged(tab: TabSession) {
+  // Auto-rename for new files/drafts runs only on title/editor blur, tab switch, or manual save.
+  // Existing documents update the titlebar sync pill immediately.
+  refreshTitleSyncUI(tab);
+}
+
+async function flushAutoRenameForTab(tab: TabSession): Promise<boolean> {
+  if (isEditorComposing || isRenamingActiveFile) return false;
+  if (tab.id === tabManager.getActiveTab().id && tab.format === 'markdown') {
+    if (tab.isSourceMode) {
+      const parsed = extractFrontmatter(sourceEditor.value);
+      tab.frontmatter = parsed.frontmatter;
+      tab.content = parsed.body;
+    } else {
+      tab.content = getRichEditorBodyMarkdown();
+    }
+  }
+
+  const plan = evaluateTitleFilenameSync({
+    format: tab.format,
+    currentTitle: tab.title,
+    filePath: tab.filePath,
+    autoCreated: tab.autoCreated,
+    isWelcome: tab.isWelcome,
+    markdownBody: tab.content,
+    dismissedForH1: dismissedTitleSyncH1.get(tab.id) ?? null
+  });
+  if (plan.kind !== 'auto') return false;
+
+  if (!tab.filePath) {
+    tabManager.updateTab(tab.id, { title: plan.targetName });
+    if (tab.id === tabManager.getActiveTab().id) {
+      docTitleEl.textContent = tab.title;
+      refreshTitleSyncUI(tab);
+    }
+    renderTabBar();
+    scheduleSessionPersist();
+    return true;
+  }
+
+  return renameTabFileSilently(tab, plan.targetName, {
+    autoResolveCollision: true,
+    toastPrefix: '已同步文件名：'
+  });
+}
+
+/**
+ * Rename a tab's backing file on disk (or untitled draft title) without remounting the active editor,
+ * preserving caret position, selection, and undo history.
+ */
+async function renameTabFileSilently(
+  tab: TabSession,
+  rawName: string,
+  opts?: { autoResolveCollision?: boolean; toastPrefix?: string }
+): Promise<boolean> {
+  if (isRenamingActiveFile) return false;
+  const trimmed = String(rawName ?? '').trim();
+  if (!trimmed) {
+    showToast('名称不能为空');
+    return false;
+  }
+
+  const currentExt = getFilenameExtension(tab.filePath || tab.title, '.md');
+  const desiredName = /\.[^.]+$/.test(trimmed) ? trimmed : `${trimmed}${currentExt}`;
+
+  if (!tab.filePath) {
+    const check = validateEntryName(desiredName);
+    if (!check.ok) {
+      showToast(check.error);
+      return false;
+    }
+    if (check.name === tab.title) return false;
+    tabManager.updateTab(tab.id, { title: check.name });
+    if (tab.id === tabManager.getActiveTab().id) {
+      docTitleEl.textContent = tab.title;
+      refreshTitleSyncUI(tab);
+    }
+    renderTabBar();
+    scheduleSessionPersist();
+    showToast(`${opts?.toastPrefix ?? '已重命名为 '}${check.name}`);
+    return true;
+  }
+
+  const oldPath = tab.filePath;
+  const dir = parentDir(oldPath);
+  const proj = activeProject();
+  const root = proj && isPathInside(proj.rootPath, oldPath) ? proj.rootPath : dir;
+
+  let finalName = desiredName;
+  if (opts?.autoResolveCollision) {
+    const listing = await invokeNative<FileEntry[]>('listDir', { path: dir }).catch(() => [] as FileEntry[]);
+    const curLower = baseName(oldPath).toLowerCase();
+    const siblingNames = (Array.isArray(listing) ? listing : [])
+      .map(e => e.name)
+      .filter(n => n.toLowerCase() !== curLower);
+    finalName = uniqueEntryName(desiredName, siblingNames, 'file');
+  }
+
+  if (finalName === baseName(oldPath)) {
+    if (tab.autoCreated) {
+      tabManager.updateTab(tab.id, { autoCreated: false });
+    }
+    refreshTitleSyncUI(tab);
+    return false;
+  }
+
+  const plan = planRename(root, oldPath, finalName, false);
+  if (!plan.ok) {
+    showToast(plan.error);
+    return false;
+  }
+
+  isRenamingActiveFile = true;
+  try {
+    if (tab.isDirty) {
+      clearAutoSaveTimer(tab.id);
+      if (tab.format !== 'json' || validateJsonContent(tab.content).valid) {
+        await saveTabToDisk(tab, true);
+      }
+    }
+    await invokeNative('renamePath', { root, from: oldPath, to: plan.path });
+  } catch (e) {
+    showToast(errorText(e));
+    return false;
+  } finally {
+    isRenamingActiveFile = false;
+  }
+
+  for (const t of tabManager.getTabs()) {
+    if (t.filePath === oldPath) {
+      tabManager.updateTab(t.id, {
+        filePath: plan.path,
+        dirPath: parentDir(plan.path),
+        title: baseName(plan.path),
+        autoCreated: false
+      });
+    }
+  }
+  for (const [key, entry] of Object.entries(workspace.toJSON().sessions)) {
+    if (key !== workspace.activeKey) workspace.setSession(key, remapSessionEntry(entry, oldPath, plan.path));
+  }
+  expandedDirs = new Set([...expandedDirs].map(d => remapPath(d, oldPath, plan.path)));
+  if (treeSelectedDir) treeSelectedDir = remapPath(treeSelectedDir, oldPath, plan.path);
+  if (currentDirPath) currentDirPath = remapPath(currentDirPath, oldPath, plan.path);
+  historyCache.clear();
+  const remappedProjects = projects.map(p => remapProjectNewFileDir(p, oldPath, plan.path));
+  if (remappedProjects.some((p, i) => p !== projects[i])) {
+    projects = remappedProjects;
+    await saveProjectRegistry();
+  }
+  dismissedTitleSyncH1.delete(tab.id);
+
+  if (tab.id === tabManager.getActiveTab().id) {
+    docTitleEl.textContent = tab.title;
+    updatePathBreadcrumb(tab);
+    updateDocTitleInteractiveState(tab);
+    refreshTitleSyncUI(tab);
+  }
+  renderTabBar();
+  highlightActiveFileInTree();
+  treeChildrenCache.delete(dir);
+  void refreshFileTree().catch(() => {});
+  scheduleSessionPersist();
+  showToast(`${opts?.toastPrefix ?? '已重命名为 '}${plan.name}`);
+  return true;
+}
+
+function cancelInlineDocTitleRename() {
+  if (!isInlineDocTitleEditing) return;
+  isInlineDocTitleEditing = false;
+  docTitleInputEl.classList.add('hidden');
+  docTitleWrapEl.classList.remove('hidden');
+  refreshTitleSyncUI(tabManager.getActiveTab());
+}
+
+function beginInlineDocTitleRename() {
+  const tab = tabManager.getActiveTab();
+  if (!canInlineRenameTab(tab) || isInlineDocTitleEditing) return;
+  isInlineDocTitleEditing = true;
+  docTitleWrapEl.classList.add('hidden');
+  docTitleSyncPillEl.classList.add('hidden');
+  docTitleInputEl.value = tab.title;
+  docTitleInputEl.classList.remove('hidden');
+  docTitleInputEl.focus();
+  const stem = getFilenameStem(tab.title);
+  docTitleInputEl.setSelectionRange(0, stem.length || tab.title.length);
+}
+
+async function commitInlineDocTitleRename() {
+  if (!isInlineDocTitleEditing) return;
+  const tab = tabManager.getActiveTab();
+  const nextRaw = docTitleInputEl.value.trim();
+  cancelInlineDocTitleRename();
+  if (!nextRaw || nextRaw === tab.title) return;
+  await renameTabFileSilently(tab, nextRaw, { autoResolveCollision: false });
+}
+
+docTitleWrapEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  beginInlineDocTitleRename();
+});
+
+docTitleInputEl.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    void commitInlineDocTitleRename();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    cancelInlineDocTitleRename();
+    if (tabManager.getActiveTab().format === 'markdown' && !tabManager.getActiveTab().isSourceMode) {
+      editor.commands.focus();
+    }
+  }
+});
+
+docTitleInputEl.addEventListener('blur', () => {
+  if (isInlineDocTitleEditing) {
+    void commitInlineDocTitleRename();
+  }
+});
+
+btnSyncTitleNameEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const suggestion = pendingTitleSyncSuggestion;
+  if (!suggestion) return;
+  const tab = tabManager.getTabById(suggestion.tabId);
+  if (!tab) return;
+  void renameTabFileSilently(tab, suggestion.targetName, {
+    autoResolveCollision: true,
+    toastPrefix: '已同步文件名：'
+  });
+});
+
+btnDismissTitleSyncEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const suggestion = pendingTitleSyncSuggestion;
+  if (!suggestion) return;
+  dismissedTitleSyncH1.set(suggestion.tabId, suggestion.h1);
+  docTitleSyncPillEl.classList.add('hidden');
+  pendingTitleSyncSuggestion = null;
+});
 
 function highlightActiveFileInTree() {
   const activePath = tabManager.getActiveTab().filePath;
@@ -3309,7 +3702,7 @@ async function createProjectFile(proj: ProjectEntry, format: DocFormat, insertAf
     }
   }
   scheduleSessionPersist();
-  if (format === 'markdown' && !tabManager.getActiveTab().isSourceMode) editor.commands.focus('end');
+  if (format === 'markdown' && !tabManager.getActiveTab().isSourceMode) focusNewMarkdownTitle(editor);
   showToast(`已新建 ${relativeToRoot(root, plan.path) ?? plan.name}`);
 }
 
@@ -3319,6 +3712,7 @@ function createDraftTab(format: DocFormat = 'markdown', insertAfterTabId?: strin
   if (prev.isDirty && prev.filePath) {
     flushPendingAutoSave(prev);
   }
+  void flushAutoRenameForTab(prev);
   const anchorDir = insertAfterTabId ? tabManager.getTabById(insertAfterTabId)?.dirPath : undefined;
   tabManager.createNewTab({
     format,
@@ -3326,6 +3720,7 @@ function createDraftTab(format: DocFormat = 'markdown', insertAfterTabId?: strin
     insertAfterTabId
   });
   mountActiveTabIntoEditors();
+  if (format === 'markdown' && !tabManager.getActiveTab().isSourceMode) focusNewMarkdownTitle(editor);
   scheduleSessionPersist();
 }
 
@@ -3414,7 +3809,7 @@ copyPathBtnEl.addEventListener('click', (e) => {
 // and standard double-click titlebar/tabbar-blank zoom/restore (`win.zoom(nil)`).
 const titlebarEl = document.getElementById('ml-titlebar')!;
 const tabbarEl = document.getElementById('ml-tabbar')!;
-const CHROME_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, .ml-tab-item';
+const CHROME_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, .ml-tab-item, .ml-doc-title-wrap, .ml-title-sync-pill';
 
 let pendingWindowDrag: { startX: number; startY: number; triggered: boolean } | null = null;
 
@@ -3457,8 +3852,15 @@ window.addEventListener('mousemove', (e) => {
     invokeNative('startDrag').catch(() => {});
   }
 });
-window.addEventListener('mouseup', () => {
+window.addEventListener('mouseup', (e) => {
   pendingWindowDrag = null;
+  if (e.button === 3) {
+    e.preventDefault();
+    navigateTabHistory('back');
+  } else if (e.button === 4) {
+    e.preventDefault();
+    navigateTabHistory('forward');
+  }
 });
 window.addEventListener('blur', () => {
   pendingWindowDrag = null;
@@ -3516,6 +3918,7 @@ function toggleSourceMode() {
     frontmatterHost.classList.add('hidden');
     editorMount.classList.add('hidden');
     tableBarEl.classList.add('hidden');
+    caretOverlay?.hide();
     sourceEditor.classList.remove('hidden');
     sourceEditor.focus();
   } else {
@@ -3551,6 +3954,14 @@ sourceEditor.addEventListener('input', () => {
   tab.isWelcome = false;
   markTabDirty(tab, true);
   updateStatsAndOutline();
+  onMarkdownTitleMaybeChanged(tab);
+});
+
+sourceEditor.addEventListener('blur', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'markdown' && tab.isSourceMode) {
+    void flushAutoRenameForTab(tab);
+  }
 });
 
 codeEditor.addEventListener('input', () => {
@@ -4581,6 +4992,16 @@ window.addEventListener('keydown', (e) => {
       mountActiveTabIntoEditors();
       return;
     }
+    if (!e.shiftKey && !e.altKey && e.key === '[') {
+      e.preventDefault();
+      navigateTabHistory('back');
+      return;
+    }
+    if (!e.shiftKey && !e.altKey && e.key === ']') {
+      e.preventDefault();
+      navigateTabHistory('forward');
+      return;
+    }
   }
 
   if (k === 'f' && !e.shiftKey) {
@@ -4763,6 +5184,10 @@ onNativeEvent('menuAction', (payload) => {
     tabManager.activateAdjacentTab(1);
     mountActiveTabIntoEditors();
     scheduleSessionPersist();
+  } else if (action === 'navBack') {
+    navigateTabHistory('back');
+  } else if (action === 'navForward') {
+    navigateTabHistory('forward');
   } else if (action === 'toggleSource') toggleSourceMode();
   else if (action === 'settings') openSettings();
   else if (action === 'checkForUpdates') void checkForUpdates(true);

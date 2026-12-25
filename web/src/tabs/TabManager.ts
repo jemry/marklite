@@ -68,12 +68,19 @@ export class TabManager {
   private activeTabId = '';
   private untitledSeq = 1;
   private readonly welcomeMd: string;
+  /** Back/forward navigation history of visited tab IDs. */
+  private navHistory: string[] = [];
+  private navCursor = -1;
+  private readonly maxNavHistory = 100;
+  /** Most-recently-used order of live tab IDs (tail = most recent). */
+  private mruStack: string[] = [];
 
   constructor(initialWelcomeMd = '') {
     this.welcomeMd = initialWelcomeMd;
     const first = this.buildWelcomeTab();
     this.tabs = [first];
     this.activeTabId = first.id;
+    this.resetHistoryToActive();
   }
 
   getTabs(): readonly TabSession[] {
@@ -134,7 +141,7 @@ export class TabManager {
     } else {
       this.tabs.push(tab);
     }
-    this.activeTabId = tab.id;
+    this.setActiveWithHistory(tab.id);
     return tab;
   }
 
@@ -145,7 +152,7 @@ export class TabManager {
   openOrActivateViewOnlyFile(params: { filePath: string; dirPath: string; title: string; format: 'chm' }): { tab: TabSession; existed: boolean } {
     const existing = this.findTabByPath(params.filePath);
     if (existing) {
-      this.activeTabId = existing.id;
+      this.setActiveWithHistory(existing.id);
       return { tab: existing, existed: true };
     }
     const welcome =
@@ -172,7 +179,7 @@ export class TabManager {
     tab.isDirty = false;
     tab.isWelcome = false;
     if (!welcome) this.tabs.push(tab);
-    this.activeTabId = tab.id;
+    this.setActiveWithHistory(tab.id);
     return { tab, existed: false };
   }
 
@@ -186,7 +193,7 @@ export class TabManager {
   }): { tab: TabSession; existed: boolean } {
     const existing = this.findTabByPath(params.filePath);
     if (existing) {
-      this.activeTabId = existing.id;
+      this.setActiveWithHistory(existing.id);
       return { tab: existing, existed: true };
     }
 
@@ -238,7 +245,7 @@ export class TabManager {
       target.isWelcome = false;
       target.scrollTop = 0;
       target.selection = { from: 0, to: 0 };
-      this.activeTabId = target.id;
+      this.setActiveWithHistory(target.id);
       return { tab: target, existed: false };
     }
 
@@ -258,14 +265,14 @@ export class TabManager {
       selection: { from: 0, to: 0 }
     };
     this.tabs.push(nextTab);
-    this.activeTabId = nextTab.id;
+    this.setActiveWithHistory(nextTab.id);
     return { tab: nextTab, existed: false };
   }
 
   activateTab(tabId: string): TabSession {
     const found = this.tabs.find(t => t.id === tabId);
     if (found) {
-      this.activeTabId = found.id;
+      this.setActiveWithHistory(found.id);
       return found;
     }
     return this.getActiveTab();
@@ -276,15 +283,61 @@ export class TabManager {
     const idx = this.tabs.findIndex(t => t.id === this.activeTabId);
     const cur = idx >= 0 ? idx : 0;
     const nextIdx = (cur + delta + this.tabs.length) % this.tabs.length;
-    this.activeTabId = this.tabs[nextIdx].id;
+    this.setActiveWithHistory(this.tabs[nextIdx].id);
     return this.tabs[nextIdx];
   }
 
   activateTabByIndex(zeroBasedIndex: number): TabSession {
     if (this.tabs.length === 0) return this.getActiveTab();
     const clamped = Math.max(0, Math.min(zeroBasedIndex, this.tabs.length - 1));
-    this.activeTabId = this.tabs[clamped].id;
+    this.setActiveWithHistory(this.tabs[clamped].id);
     return this.tabs[clamped];
+  }
+
+  canGoBack(): boolean {
+    return this.navCursor > 0;
+  }
+
+  canGoForward(): boolean {
+    return this.navCursor >= 0 && this.navCursor < this.navHistory.length - 1;
+  }
+
+  peekBackTab(): TabSession | undefined {
+    if (!this.canGoBack()) return undefined;
+    return this.getTabById(this.navHistory[this.navCursor - 1]);
+  }
+
+  peekForwardTab(): TabSession | undefined {
+    if (!this.canGoForward()) return undefined;
+    return this.getTabById(this.navHistory[this.navCursor + 1]);
+  }
+
+  goBack(): TabSession | null {
+    if (!this.canGoBack()) return null;
+    this.navCursor -= 1;
+    const targetId = this.navHistory[this.navCursor];
+    const found = this.getTabById(targetId);
+    if (!found) {
+      this.pruneNavAndMru();
+      return null;
+    }
+    this.activeTabId = found.id;
+    this.touchMru(found.id);
+    return found;
+  }
+
+  goForward(): TabSession | null {
+    if (!this.canGoForward()) return null;
+    this.navCursor += 1;
+    const targetId = this.navHistory[this.navCursor];
+    const found = this.getTabById(targetId);
+    if (!found) {
+      this.pruneNavAndMru();
+      return null;
+    }
+    this.activeTabId = found.id;
+    this.touchMru(found.id);
+    return found;
   }
 
   updateTab(tabId: string, patch: Partial<Omit<TabSession, 'id'>>): TabSession | undefined {
@@ -360,6 +413,7 @@ export class TabManager {
         const welcome = this.buildWelcomeTab();
         this.tabs = [welcome];
         this.activeTabId = welcome.id;
+        this.resetHistoryToActive();
         return { closed, active: welcome, wasLastTab: true };
       }
       const fallbackDir =
@@ -367,6 +421,7 @@ export class TabManager {
         closed[closed.length - 1]?.dirPath ??
         null;
       const fresh = this.createNewTab({ format: 'markdown', dirPath: fallbackDir });
+      this.resetHistoryToActive();
       return { closed, active: fresh, wasLastTab: true };
     }
 
@@ -374,11 +429,25 @@ export class TabManager {
       if (preferredActiveId && this.tabs.some(t => t.id === preferredActiveId)) {
         this.activeTabId = preferredActiveId;
       } else {
-        const fallbackIdx = Math.min(survivingBeforePrevActive, this.tabs.length - 1);
-        this.activeTabId = this.tabs[fallbackIdx].id;
+        // Prefer the most recently visited surviving tab rather than a mechanical neighbor.
+        const survivingIds = new Set(this.tabs.map(t => t.id));
+        let recentId: string | null = null;
+        for (let i = this.mruStack.length - 1; i >= 0; i -= 1) {
+          if (survivingIds.has(this.mruStack[i])) {
+            recentId = this.mruStack[i];
+            break;
+          }
+        }
+        if (recentId) {
+          this.activeTabId = recentId;
+        } else {
+          const fallbackIdx = Math.min(survivingBeforePrevActive, this.tabs.length - 1);
+          this.activeTabId = this.tabs[fallbackIdx].id;
+        }
       }
     }
 
+    this.pruneNavAndMru();
     return { closed, active: this.getActiveTab(), wasLastTab: false };
   }
 
@@ -449,6 +518,7 @@ export class TabManager {
     this.tabs = restored;
     const safeIdx = Math.max(0, Math.min(activeIndex, restored.length - 1));
     this.activeTabId = restored[safeIdx].id;
+    this.resetHistoryToActive();
     return this.getActiveTab();
   }
 
@@ -509,6 +579,79 @@ export class TabManager {
       scrollTop: 0,
       selection: { from: 0, to: 0 }
     };
+  }
+
+  private resetHistoryToActive(): void {
+    this.navHistory = this.activeTabId ? [this.activeTabId] : [];
+    this.navCursor = this.navHistory.length - 1;
+    this.mruStack = this.activeTabId ? [this.activeTabId] : [];
+  }
+
+  private touchMru(tabId: string): void {
+    if (!tabId) return;
+    this.mruStack = this.mruStack.filter(id => id !== tabId);
+    this.mruStack.push(tabId);
+  }
+
+  private setActiveWithHistory(tabId: string): void {
+    this.activeTabId = tabId;
+    this.touchMru(tabId);
+    if (this.navCursor >= 0 && this.navHistory[this.navCursor] === tabId) return;
+    if (this.navCursor < this.navHistory.length - 1) {
+      this.navHistory = this.navHistory.slice(0, this.navCursor + 1);
+    }
+    this.navHistory.push(tabId);
+    if (this.navHistory.length > this.maxNavHistory) {
+      this.navHistory.shift();
+    }
+    this.navCursor = this.navHistory.length - 1;
+  }
+
+  private pruneNavAndMru(): void {
+    const liveIds = new Set(this.tabs.map(t => t.id));
+    this.mruStack = this.mruStack.filter(id => liveIds.has(id));
+
+    const nextHistory: string[] = [];
+    let nextCursor = -1;
+    for (let i = 0; i < this.navHistory.length; i += 1) {
+      const id = this.navHistory[i];
+      if (!liveIds.has(id)) continue;
+      if (nextHistory[nextHistory.length - 1] !== id) {
+        nextHistory.push(id);
+      }
+      if (i <= this.navCursor) {
+        nextCursor = nextHistory.length - 1;
+      }
+    }
+
+    this.navHistory = nextHistory;
+    this.navCursor = Math.min(nextCursor, nextHistory.length - 1);
+
+    if (this.activeTabId && liveIds.has(this.activeTabId)) {
+      this.touchMru(this.activeTabId);
+      if (this.navHistory.length === 0) {
+        this.navHistory = [this.activeTabId];
+        this.navCursor = 0;
+      } else if (this.navCursor < 0) {
+        this.navCursor = 0;
+        if (this.navHistory[0] !== this.activeTabId) {
+          this.navHistory.unshift(this.activeTabId);
+        }
+      } else if (this.navHistory[this.navCursor] !== this.activeTabId) {
+        if (this.navCursor > 0 && this.navHistory[this.navCursor - 1] === this.activeTabId) {
+          this.navCursor -= 1;
+        } else if (this.navCursor + 1 < this.navHistory.length && this.navHistory[this.navCursor + 1] === this.activeTabId) {
+          this.navCursor += 1;
+        } else {
+          this.navHistory = this.navHistory.slice(0, this.navCursor + 1);
+          this.navHistory.push(this.activeTabId);
+          if (this.navHistory.length > this.maxNavHistory) {
+            this.navHistory.shift();
+          }
+          this.navCursor = this.navHistory.length - 1;
+        }
+      }
+    }
   }
 
   private nextId(): string {
