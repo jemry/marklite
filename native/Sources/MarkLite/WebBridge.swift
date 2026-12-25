@@ -20,9 +20,14 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
     var onConfirmWindowClose: (() -> Void)?
 
     private var streamTasks: [String: Task<Void, Never>] = [:]
+    /// Settings, sessions and history live in ~/.marklite. MARKLITE_CONFIG_DIR points them
+    /// somewhere else, which lets automated checks run the real window without touching them.
     private let configDir: URL = {
         let fm = FileManager.default
-        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".marklite", isDirectory: true)
+        let override = ProcessInfo.processInfo.environment["MARKLITE_CONFIG_DIR"] ?? ""
+        let dir = override.isEmpty
+            ? fm.homeDirectoryForCurrentUser.appendingPathComponent(".marklite", isDirectory: true)
+            : URL(fileURLWithPath: override, isDirectory: true)
         try? fm.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
@@ -242,14 +247,82 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             resolve(id: id, ok: true, data: ["migrated": migrated])
 
+        case "chmOpen":
+            // Opens a CHM help book; its pages are served afterwards through the mlchm:// scheme.
+            guard let path = payload["path"] as? String, !path.isEmpty else {
+                resolve(id: id, ok: false, data: "Missing path")
+                return
+            }
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let result = Result { try ChmBookshelf.shared.open(path: path) }.map { opened -> [String: Any] in
+                    let (bookId, book) = opened
+                    return [
+                        "id": bookId,
+                        "pageCount": book.fileNames.filter(ChmFile.isPage).count,
+                        "pages": book.fileNames.filter(ChmFile.isPage),
+                        "defaultTopic": book.homeTopic()
+                    ]
+                }
+                WebBridge.deliver(result, id: id, to: self)
+            }
+
+        case "chmToc":
+            // The sitemap sits anywhere in the book, so reading it may mean decompressing part of it.
+            guard let bookId = payload["id"] as? String, let book = ChmBookshelf.shared.book(id: bookId) else {
+                resolve(id: id, ok: false, data: "Unknown book")
+                return
+            }
+            Task.detached(priority: .userInitiated) { [weak self] in
+                WebBridge.deliver(Result { try ["nodes": ChmBookshelf.plain(book.tableOfContents())] }, id: id, to: self)
+            }
+
+        case "chmExport":
+            // Writes a whole book out as ordinary HTML files. The destination root is either
+            // given (a project is open) or picked by the user; MARKLITE_CHM_EXPORT_DIR stands in
+            // for the picker in automated runs.
+            guard let bookId = payload["id"] as? String, let book = ChmBookshelf.shared.book(id: bookId) else {
+                resolve(id: id, ok: false, data: "Unknown book")
+                return
+            }
+            let chosen = (payload["destDir"] as? String) ?? ""
+            let scripted = ProcessInfo.processInfo.environment["MARKLITE_CHM_EXPORT_DIR"] ?? ""
+            if !chosen.isEmpty || !scripted.isEmpty {
+                exportBook(book, belowRoot: chosen.isEmpty ? scripted : chosen, id: id)
+            } else {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                panel.message = "选择一个位置，帮助文档会导出到其中的新文件夹"
+                panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
+                    guard let self, resp == .OK, let url = panel.url else {
+                        self?.resolve(id: id, ok: true, data: [:])
+                        return
+                    }
+                    self.exportBook(book, belowRoot: url.path, id: id)
+                }
+            }
+
+        case "chmRelease":
+            if let bookId = payload["id"] as? String {
+                ChmBookshelf.shared.release(id: bookId)
+            }
+            resolve(id: id, ok: true, data: ["ok": true])
+
         case "readFile":
             guard let path = payload["path"] as? String, !path.isEmpty else {
                 resolve(id: id, ok: false, data: "Missing path")
                 return
             }
             let url = URL(fileURLWithPath: path)
+            // A CHM book is binary and has its own viewer: never hand it out as text.
+            if url.pathExtension.lowercased() == "chm" {
+                resolve(id: id, ok: false, data: "CHM 帮助文档是二进制文件，请在 CHM 阅读器标签页中打开")
+                return
+            }
             do {
                 let rawData = try Data(contentsOf: url)
+                LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                 let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
                 let content = String(data: rawData, encoding: .utf8)
                     ?? String(data: rawData, encoding: gb18030)
@@ -272,6 +345,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let url = URL(fileURLWithPath: path)
             do {
                 try FileTimes.writePreservingCreationDate(content, to: url)
+                LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                 var result: [String: Any] = ["ok": true]
                 result.merge(FileTimes.times(atPath: path)) { _, new in new }
                 resolve(id: id, ok: true, data: result)
@@ -300,6 +374,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             let fm = FileManager.default
             var entries: [[String: Any]] = []
             if let items = try? fm.contentsOfDirectory(at: dirUrl, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                LocalDocAccessRegistry.shared.authorizeDirectory(url: dirUrl)
                 for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
                     let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     entries.append([
@@ -325,6 +400,9 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.allowedContentTypes = types
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, !panel.urls.isEmpty {
+                    for url in panel.urls {
+                        LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
+                    }
                     let paths = panel.urls.map(\.path)
                     self?.resolve(id: id, ok: true, data: [
                         "path": paths[0],
@@ -342,6 +420,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.allowsMultipleSelection = false
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
+                    LocalDocAccessRegistry.shared.authorizeDirectory(url: url)
                     self?.resolve(id: id, ok: true, data: ["path": url.path])
                 } else {
                     self?.resolve(id: id, ok: true, data: [:])
@@ -367,6 +446,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
+                    LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                     self?.resolve(id: id, ok: true, data: [
                         "path": url.path,
                         "name": url.lastPathComponent,
@@ -569,6 +649,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
                 resolve(id: id, ok: false, data: "项目目录不存在")
                 return
             }
+            LocalDocAccessRegistry.shared.authorizeDirectory(path: root)
             fsWatcher.start(root: root)
             resolve(id: id, ok: true, data: ["ok": true])
 
@@ -670,6 +751,7 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             panel.beginSheetModal(for: window ?? NSApp.mainWindow ?? NSWindow()) { [weak self] resp in
                 if resp == .OK, let url = panel.url {
                     try? html.write(to: url, atomically: true, encoding: .utf8)
+                    LocalDocAccessRegistry.shared.authorizeHtmlDocumentParent(url: url)
                     self?.resolve(id: id, ok: true, data: ["ok": true])
                 } else {
                     self?.resolve(id: id, ok: true, data: ["ok": false])
@@ -886,6 +968,34 @@ final class WebBridge: NSObject, WKScriptMessageHandler {
             }
         }
         streamTasks[streamId] = task
+    }
+
+    /// Unpacks a book in the background into a new folder below `root`, named after the book file.
+    private func exportBook(_ book: ChmFile, belowRoot root: String, id: String) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            WebBridge.deliver(
+                Result { () -> [String: Any] in
+                    let directory = ChmFile.exportDirectory(forBookAt: book.filePath, below: root)
+                    let count = try book.exportFiles(to: URL(fileURLWithPath: directory, isDirectory: true))
+                    LocalDocAccessRegistry.shared.authorizeDirectory(path: directory)
+                    return ["dir": directory, "count": count]
+                },
+                id: id,
+                to: self
+            )
+        }
+    }
+
+    /// Answers a request whose work was done off the main actor.
+    nonisolated private static func deliver<T>(_ result: Result<T, Error>, id: String, to bridge: WebBridge?) {
+        Task { @MainActor in
+            switch result {
+            case .success(let data):
+                bridge?.resolve(id: id, ok: true, data: data)
+            case .failure(let error):
+                bridge?.resolve(id: id, ok: false, data: (error as? ChmError)?.errorDescription ?? error.localizedDescription)
+            }
+        }
     }
 
     func emitEvent(_ event: String, payload: Any) {

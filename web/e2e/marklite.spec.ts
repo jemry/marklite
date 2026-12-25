@@ -1434,4 +1434,250 @@ test.describe('MarkLite End-to-End UI Suite', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('19. Overflowing tab bar auto-scrolls newly opened & activated tabs into view and preserves scroll on edits', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    const mod1 = process.platform === 'darwin' ? 'Meta+1' : 'Control+1';
+    const getTabBarMetrics = () =>
+      page.evaluate(() => {
+        const list = document.getElementById('ml-tabs-list')!;
+        const active = list.querySelector('.ml-tab-item.active') as HTMLElement | null;
+        const listRect = list.getBoundingClientRect();
+        const activeRect = active ? active.getBoundingClientRect() : null;
+        return {
+          scrollLeft: list.scrollLeft,
+          clientWidth: list.clientWidth,
+          scrollWidth: list.scrollWidth,
+          listLeft: listRect.left,
+          listRight: listRect.right,
+          activeLeft: activeRect ? activeRect.left : NaN,
+          activeRight: activeRect ? activeRect.right : NaN,
+          count: list.querySelectorAll('.ml-tab-item').length
+        };
+      });
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    // Create enough tabs to overflow #ml-tabs-list horizontally at 1280px viewport
+    for (let i = 0; i < 14; i++) {
+      await page.click('#btn-tab-add');
+    }
+
+    const afterOverflow = await getTabBarMetrics();
+    expect(afterOverflow.count).toBe(15);
+    expect(afterOverflow.scrollWidth).toBeGreaterThan(afterOverflow.clientWidth);
+    expect(afterOverflow.scrollLeft).toBeGreaterThan(0);
+    expect(afterOverflow.activeLeft).toBeGreaterThanOrEqual(afterOverflow.listLeft - 1);
+    expect(afterOverflow.activeRight).toBeLessThanOrEqual(afterOverflow.listRight + 1);
+
+    // Switch back to first tab via shortcut -> scrolls left to reveal tab 1
+    await page.keyboard.press(mod1);
+    const onFirstTab = await getTabBarMetrics();
+    expect(onFirstTab.scrollLeft).toBe(0);
+    expect(onFirstTab.activeLeft).toBeGreaterThanOrEqual(onFirstTab.listLeft - 1);
+    expect(onFirstTab.activeRight).toBeLessThanOrEqual(onFirstTab.listRight + 1);
+
+    // Create a new tab while scrolled to the far left -> auto-scrolls right to reveal new tab
+    await page.click('#btn-tab-add');
+    const afterNewTab = await getTabBarMetrics();
+    expect(afterNewTab.count).toBe(16);
+    expect(afterNewTab.scrollLeft).toBeGreaterThan(0);
+    expect(afterNewTab.activeLeft).toBeGreaterThanOrEqual(afterNewTab.listLeft - 1);
+    expect(afterNewTab.activeRight).toBeLessThanOrEqual(afterNewTab.listRight + 1);
+
+    // Editing the active tab triggers markTabDirty -> renderTabBar(); scrollLeft must not reset to 0
+    await page.locator('.ProseMirror h1').click();
+    await expect(page.locator('.ProseMirror')).toBeFocused();
+    await page.keyboard.type('保持标签栏滚动位置');
+    await expect(page.locator('.ml-tab-item.active .ml-tab-dirty')).toBeVisible();
+    const afterEdit = await getTabBarMetrics();
+    expect(afterEdit.scrollLeft).toBeGreaterThan(0);
+    expect(afterEdit.activeLeft).toBeGreaterThanOrEqual(afterEdit.listLeft - 1);
+    expect(afterEdit.activeRight).toBeLessThanOrEqual(afterEdit.listRight + 1);
+
+    // Open a file as the rightmost tab, manually scroll tab strip to 0, then re-open the active file
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+    const afterOpenFile = await getTabBarMetrics();
+    expect(afterOpenFile.scrollLeft).toBeGreaterThan(0);
+    expect(afterOpenFile.activeRight).toBeLessThanOrEqual(afterOpenFile.listRight + 1);
+
+    await page.evaluate(() => {
+      document.getElementById('ml-tabs-list')!.scrollLeft = 0;
+    });
+    const scrolledAway = await getTabBarMetrics();
+    expect(scrolledAway.scrollLeft).toBe(0);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    const afterReopenActive = await getTabBarMetrics();
+    expect(afterReopenActive.scrollLeft).toBeGreaterThan(0);
+    expect(afterReopenActive.activeLeft).toBeGreaterThanOrEqual(afterReopenActive.listLeft - 1);
+    expect(afterReopenActive.activeRight).toBeLessThanOrEqual(afterReopenActive.listRight + 1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('20. Long outline with many headings scrolls vertically without squashing or overlapping items', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    const lines = ['# 总览'];
+    for (let i = 1; i <= 59; i++) {
+      const month = String(Math.floor((i - 1) / 28) + 10).padStart(2, '0');
+      const day = String(((i - 1) % 28) + 1).padStart(2, '0');
+      const prefix = i % 10 === 0 ? '##' : '###';
+      lines.push(`${prefix} 2026-${month}-${day}`);
+    }
+    const content = lines.join('\n\n') + '\n';
+
+    await page.evaluate(([p, c]) => {
+      const v = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      v[p] = c;
+      localStorage.setItem('marklite_vfs', JSON.stringify(v));
+    }, ['/workspace/many-headings.md', content]);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/many-headings.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('many-headings.md');
+    await expect(page.locator('#pane-outline .ml-outline-item')).toHaveCount(60);
+
+    const metrics = await page.evaluate(() => {
+      const pane = document.getElementById('pane-outline')!;
+      const items = Array.from(pane.querySelectorAll<HTMLElement>('.ml-outline-item'));
+      const rects = items.map(el => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, height: r.height };
+      });
+      return {
+        scrollHeight: pane.scrollHeight,
+        clientHeight: pane.clientHeight,
+        rects
+      };
+    });
+
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+    for (let i = 0; i < metrics.rects.length; i++) {
+      expect(metrics.rects[i].height).toBeGreaterThanOrEqual(24);
+      if (i > 0) {
+        expect(metrics.rects[i].top).toBeGreaterThanOrEqual(metrics.rects[i - 1].bottom - 0.5);
+      }
+    }
+
+    const scrolled = await page.evaluate(() => {
+      const pane = document.getElementById('pane-outline')!;
+      pane.scrollTop = pane.scrollHeight;
+      const paneRect = pane.getBoundingClientRect();
+      const items = pane.querySelectorAll<HTMLElement>('.ml-outline-item');
+      const lastRect = items[items.length - 1].getBoundingClientRect();
+      return {
+        scrollTop: pane.scrollTop,
+        paneTop: paneRect.top,
+        paneBottom: paneRect.bottom,
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom
+      };
+    });
+
+    expect(scrolled.scrollTop).toBeGreaterThan(0);
+    expect(scrolled.lastTop).toBeGreaterThanOrEqual(scrolled.paneTop - 1);
+    expect(scrolled.lastBottom).toBeLessThanOrEqual(scrolled.paneBottom + 1);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('21. HTML sandbox preview: select text, right-click comment, inline highlight, jump, relative link & zero-pollution sidecar', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+
+    const htmlBody = [
+      '<!doctype html><html><head><title>API Doc</title></head><body>',
+      '<h1>华为接口说明</h1>',
+      '<p id="p1">接口超时默认值为 <b>3000 毫秒</b>，请按需配置重试策略。</p>',
+      '<p><a id="next-link" href="errors.html">查看错误码</a></p>',
+      '</body></html>'
+    ].join('');
+    const errorsHtml = '<!doctype html><html><body><h1>错误码参考</h1><p>ERR_TIMEOUT = 504</p></body></html>';
+
+    await page.evaluate(([p1, c1, p2, c2]) => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      vfs[p1] = c1;
+      vfs[p2] = c2;
+      localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+    }, ['/workspace/api-doc.html', htmlBody, '/workspace/errors.html', errorsHtml]);
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/api-doc.html' }));
+    await expect(page.locator('#doc-title')).toHaveText('api-doc.html');
+    await expect(page.locator('#ml-html-workspace')).toBeVisible();
+
+    const frame = page.frameLocator('#ml-html-frame');
+    await expect(frame.locator('#p1')).toBeVisible();
+
+    // Select text inside the sandboxed preview iframe (spans across <b> tag)
+    await frame.locator('#p1').evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+
+    // Wait for status bar to reflect iframe selection
+    await expect(page.locator('#sb-words')).toContainText('已选');
+
+    // Right-click inside preview iframe -> MarkLite context menu opens with swatches visible
+    await frame.locator('#p1').click({ button: 'right' });
+    await expect(page.locator('#ml-ctx-menu')).toBeVisible();
+    await expect(page.locator('#ctx-rich-swatch-group')).toBeVisible();
+
+    // Click "添加评论" and save a comment
+    await page.locator('#ml-ctx-menu [data-ann="comment"]').click();
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+    await page.locator('#ml-comp-input').fill('这里需要确认生产环境超时配置');
+    await page.locator('#ml-comp-save').click();
+
+    // Sidebar shows annotation, preview renders <mark.ml-html-ann>, and source file stays clean (not dirty)
+    await expect(page.locator('#marks-count')).toHaveText('1');
+    await page.locator('[data-side-tab="marks"]').click();
+    await expect(page.locator('#marks-list .ml-mark-note')).toHaveText('这里需要确认生产环境超时配置');
+    await expect(frame.locator('mark.ml-html-ann[data-ann-style="comment"]').first()).toBeVisible();
+    await expect(page.locator('#doc-dirty-dot')).not.toHaveClass(/dirty/);
+
+    // Original HTML in VFS is untouched (zero pollution)
+    const savedHtml = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/api-doc.html'];
+    });
+    expect(savedHtml).toBe(htmlBody);
+
+    // Click sidebar annotation card -> preview mark gets focus pulse class
+    await page.locator('#marks-list .ml-mark-card').first().click();
+    await expect(frame.locator('mark.ml-html-ann.ml-html-ann-focus').first()).toBeVisible();
+
+    // Toggle to source mode and back to preview -> highlight restores automatically
+    await page.locator('#btn-html-preview-toggle').click();
+    await expect(page.locator('#ml-code-workspace')).toBeVisible();
+    await page.locator('#btn-html-preview-toggle').click();
+    await expect(frame.locator('mark.ml-html-ann[data-ann-style="comment"]').first()).toBeVisible();
+
+    // Delete annotation from sidebar -> highlight removed cleanly
+    await page.locator('#marks-list [data-del-ann]').first().click();
+    await expect(page.locator('#marks-count')).toHaveText('0');
+    await expect(frame.locator('mark.ml-html-ann')).toHaveCount(0);
+
+    // Clicking a relative .html link inside preview opens target HTML file in MarkLite
+    await frame.locator('#next-link').click();
+    await expect(page.locator('#doc-title')).toHaveText('errors.html');
+    await expect(frame.locator('h1')).toHaveText('错误码参考');
+
+    expect(errors).toEqual([]);
+  });
 });

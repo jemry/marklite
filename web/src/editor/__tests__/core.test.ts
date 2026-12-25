@@ -35,10 +35,15 @@ import {
   computeTextStats,
   detectCodeLanguage,
   detectDocFormat,
+  editableExtensions,
+  formatBadgeMeta,
   formatJsonContent,
   isEditableFileEntry,
+  isOpenableFileEntry,
+  isViewOnlyFormat,
   supportsInlineAnnotationComment,
-  validateJsonContent
+  validateJsonContent,
+  type DocFormat
 } from '../FileFormat';
 import {
   escapeHtml,
@@ -196,6 +201,19 @@ describe('FileFormat & JSON Tooling (HTML rejected, TXT/JSON zero-pollution)', (
     expect(isEditableFileEntry('memo.txt')).toBe(true);
     expect(isEditableFileEntry('page.html')).toBe(true);
     expect(isEditableFileEntry('binary.dmg')).toBe(false);
+  });
+
+  it('treats a CHM help book as a file that opens in a viewer but is never edited', () => {
+    expect(detectDocFormat('/docs/ICD.chm')).toBe('chm');
+    expect(detectDocFormat('/docs/ICD.CHM')).toBe('chm');
+    expect(isOpenableFileEntry('ICD.chm')).toBe(true);
+    // Not editable: left out of text search, and never a target for creating or renaming files.
+    expect(isEditableFileEntry('ICD.chm')).toBe(false);
+    expect(editableExtensions()).not.toContain('chm');
+    expect(isViewOnlyFormat('chm')).toBe(true);
+    const editable: DocFormat[] = ['markdown', 'json', 'code', 'text', 'html', 'unsupported'];
+    expect(editable.some(isViewOnlyFormat)).toBe(false);
+    expect(formatBadgeMeta('chm', '/docs/ICD.chm').badge).toBe('CHM');
   });
 
   it('computes accurate selection word, total character (emoji-safe) and line counts', () => {

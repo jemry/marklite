@@ -1,0 +1,144 @@
+/* CHM help book viewer: table of contents beside a sandboxed page frame. */
+
+.ml-chm-workspace {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: calc(100vh - 135px);
+  background: var(--surface);
+}
+
+.ml-chm-toc {
+  display: flex;
+  flex: 0 0 262px;
+  flex-direction: column;
+  min-width: 0;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar-bg);
+}
+
+.ml-chm-workspace.toc-hidden .ml-chm-toc {
+  display: none;
+}
+
+.ml-chm-toc-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ml-chm-toc-filter {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-1);
+  font: 12px/1.4 var(--font-ui);
+  outline: none;
+}
+
+.ml-chm-toc-filter:focus {
+  border-color: var(--mac-accent);
+}
+
+.ml-chm-toc-filter::placeholder {
+  color: var(--ink-3);
+}
+
+.ml-chm-toc-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 6px 14px;
+}
+
+.ml-chm-toc-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ml-chm-toc-list .ml-chm-toc-list {
+  margin-left: 14px;
+}
+
+.ml-chm-toc-item:not(.expanded) > .ml-chm-toc-list {
+  display: none;
+}
+
+.ml-chm-toc-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+}
+
+.ml-chm-toc-row:hover {
+  background: var(--surface-hover);
+}
+
+.ml-chm-toc-row.active {
+  background: var(--mac-accent-soft);
+}
+
+.ml-chm-toc-twisty {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: 10px/20px var(--font-ui);
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.ml-chm-toc-item.expanded > .ml-chm-toc-row .ml-chm-toc-twisty {
+  transform: rotate(90deg);
+}
+
+.ml-chm-toc-link {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 3px 6px 3px 2px;
+  color: var(--ink-1);
+  font: 12.5px/1.45 var(--font-ui);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+a.ml-chm-toc-link:hover {
+  color: var(--mac-accent);
+}
+
+.ml-chm-toc-link.group {
+  color: var(--ink-2);
+  font-weight: 600;
+  cursor: default;
+}
+
+.ml-chm-toc-item.has-children > .ml-chm-toc-row .ml-chm-toc-link {
+  padding-left: 0;
+}
+
+.ml-chm-toc-empty {
+  padding: 14px 8px;
+  color: var(--ink-3);
+  font: 12px/1.6 var(--font-ui);
+}
+
+.ml-chm-frame {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: calc(100vh - 135px);
+  border: 0;
+  background: #ffffff;
+}
