@@ -94,6 +94,14 @@ export function releaseUnusedBooks(liveBookIds: Iterable<string>): void {
   }
 }
 
+/** Drops remembered page positions for tabs that are no longer open. */
+export function pruneChmTabState(liveTabIds: Iterable<string>): void {
+  const live = new Set(liveTabIds);
+  for (const tabId of [...tabPages.keys()]) {
+    if (!live.has(tabId)) tabPages.delete(tabId);
+  }
+}
+
 /** The page a tab is on, if it has been shown already. */
 export function pageOf(tabId: string): string | undefined {
   return tabPages.get(tabId);
@@ -104,13 +112,13 @@ export function pageOf(tabId: string): string | undefined {
 /** `a.html#top` → `a.html`, without leading slashes and lower-cased, to compare pages. */
 export function topicKey(path: string): string {
   const withoutFragment = path.split('#', 1)[0] ?? '';
-  return withoutFragment.replace(/^\/+/, '').toLowerCase();
+  return withoutFragment.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
 }
 
 /** URL the frame loads for one page of a book. A fragment, if any, is kept. */
 export function buildChmUrl(bookId: string, path: string): string {
   const hashAt = path.indexOf('#');
-  const file = hashAt >= 0 ? path.slice(0, hashAt) : path;
+  const file = (hashAt >= 0 ? path.slice(0, hashAt) : path).replace(/\\/g, '/');
   const fragment = hashAt >= 0 ? path.slice(hashAt + 1) : '';
   const encoded = file
     .split('/')
@@ -254,7 +262,7 @@ export function mountChmView(params: ChmViewParams): void {
       v.nodes = nodes.length ? nodes : pagesAsToc(v.pages);
       for (let i = 0; i < v.nodes.length; i += 1) foldGroups(v.nodes[i].c, String(i), collapsed);
       render();
-      if (!pageOf(v.tabId)) revealCurrent(v);
+      revealCurrent(v);
     })
     .catch((e: unknown) => {
       if (view !== v) return;
@@ -267,6 +275,9 @@ export function mountChmView(params: ChmViewParams): void {
 }
 
 export function unmountChmView(): void {
+  if (view) {
+    view.frame.src = 'about:blank';
+  }
   unbindView?.();
   unbindView = null;
   view = null;

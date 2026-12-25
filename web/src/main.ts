@@ -79,6 +79,7 @@ import {
 import {
   mountChmView,
   openChmBook,
+  pruneChmTabState,
   releaseUnusedBooks,
   unmountChmView,
   type ChmBookInfo
@@ -474,6 +475,15 @@ function mountActiveTabIntoEditors() {
     htmlWorkspaceEl.classList.add('hidden');
     btnHtmlPreviewToggle.classList.add('hidden');
     btnHtmlOpenBrowser.classList.add('hidden');
+    const isShowingHtmlPreview = tab.format === 'html' && !tab.isSourceMode;
+    if (!isShowingHtmlPreview) {
+      if (lastRenderedHtmlSrcdoc || lastRenderedHtmlTabId) {
+        htmlFrameEl.srcdoc = '';
+        lastRenderedHtmlSrcdoc = '';
+        lastRenderedHtmlTabId = '';
+      }
+      latestHtmlIframeSelection = '';
+    }
     // The CHM viewer belongs to whichever tab had it: take it down before anything else is shown.
     unmountChmView();
     chmWorkspaceEl.classList.add('hidden');
@@ -543,8 +553,10 @@ function mountActiveTabIntoEditors() {
         jsonStatusEl.textContent = '✓ 安全沙箱预览（已隔离原生系统权限）';
         const baseUrl = buildLocalHtmlPreviewBaseUrl(tab.filePath);
         const nextSrcdoc = buildHtmlPreviewSrcdoc(tab.content, { baseUrl });
-        if (lastRenderedHtmlSrcdoc !== nextSrcdoc) {
+        if (lastRenderedHtmlSrcdoc !== nextSrcdoc || lastRenderedHtmlTabId !== tab.id) {
+          latestHtmlIframeSelection = '';
           lastRenderedHtmlSrcdoc = nextSrcdoc;
+          lastRenderedHtmlTabId = tab.id;
           htmlFrameEl.srcdoc = nextSrcdoc;
         } else {
           syncAnnotationsToHtmlPreview(tab);
@@ -1160,9 +1172,11 @@ function scheduleSessionPersist() {
     if (!isHydratingTab) {
       captureActiveTabSnapshot();
     }
-    // Tabs come and go between two saves: help books without a tab left are handed back here.
+    // Tabs come and go between two saves: drop stale CHM tab state and hand back unused books.
+    const tabs = tabManager.getTabs();
+    pruneChmTabState(tabs.map((t) => t.id));
     releaseUnusedBooks(
-      tabManager.getTabs().map((t) => t.chmBookId).filter((id): id is string => Boolean(id))
+      tabs.map((t) => t.chmBookId).filter((id): id is string => Boolean(id))
     );
     persistWorkspaceSession().catch(() => {});
   }, 400);
@@ -1257,6 +1271,7 @@ let latestDocTotalWords = 0;
 let latestDocTotalLines = 1;
 let latestHtmlIframeSelection = '';
 let lastRenderedHtmlSrcdoc = '';
+let lastRenderedHtmlTabId = '';
 
 function updateStatsAndOutline() {
   const tab = tabManager.getActiveTab();
@@ -1549,7 +1564,13 @@ async function exportChmBook(): Promise<void> {
     showToast(`已导出 ${Number(res.count) || 0} 个文件到 ${res.dir}`);
     void refreshFileTree(res.dir);
     // Take the reader straight to where the book starts, as a tab that can be annotated.
-    if (tab.chmHome) void openFileAtPath(`${res.dir}/${tab.chmHome}`, true);
+    if (tab.chmHome) {
+      const exportDir = res.dir.replace(/\/+$/, '');
+      const target = resolveRelativeHtmlLink(`${exportDir}/__index__.html`, tab.chmHome);
+      if (target && target.startsWith(`${exportDir}/`)) {
+        void openFileAtPath(target, true);
+      }
+    }
   } catch (e) {
     showToast(errorText(e));
   }
@@ -2447,7 +2468,7 @@ function renderAnnotationsSidebar() {
       } else if (tab.format === 'html' && !tab.isSourceMode) {
         try {
           htmlFrameEl.contentWindow?.postMessage(
-            { __mlHtmlScrollToAnn: { id: item.id, quote: item.quote } },
+            { __mlHtmlScrollToAnn: { id: item.id, quote: item.quote, style: item.style } },
             '*'
           );
         } catch { /* ignore */ }
@@ -2851,13 +2872,15 @@ const ctxCopyMdBtn = document.getElementById('ctx-copy-markdown')!;
 const ctxCopyAllBtn = document.getElementById('ctx-copy-all')!;
 
 window.addEventListener('message', (e) => {
+  const activeTab = tabManager.getActiveTab();
+  if (activeTab.format !== 'html' || activeTab.isSourceMode) return;
   if (e.source !== htmlFrameEl.contentWindow || !e.data || typeof e.data !== 'object') return;
   const d = e.data as Record<string, unknown>;
   if (typeof d.__mlHtmlSel === 'string') {
     latestHtmlIframeSelection = d.__mlHtmlSel;
     updateSelectionStatsUI();
   } else if (d.__mlHtmlReady === true) {
-    syncAnnotationsToHtmlPreview();
+    syncAnnotationsToHtmlPreview(activeTab);
   } else if (d.__mlHtmlDismissMenu === true) {
     ctxMenuEl.classList.add('hidden');
     closeTabMenu();
@@ -2868,13 +2891,14 @@ window.addEventListener('message', (e) => {
       latestHtmlIframeSelection = ctx.text;
     }
     const rect = htmlFrameEl.getBoundingClientRect();
-    const cx = rect.left + (typeof ctx.clientX === 'number' ? ctx.clientX : 0);
-    const cy = rect.top + (typeof ctx.clientY === 'number' ? ctx.clientY : 0);
-    showEditorContextMenuAt(cx, cy);
+    const rawX = typeof ctx.clientX === 'number' && Number.isFinite(ctx.clientX) ? ctx.clientX : 0;
+    const rawY = typeof ctx.clientY === 'number' && Number.isFinite(ctx.clientY) ? ctx.clientY : 0;
+    const clampedX = Math.max(0, Math.min(rect.width, rawX));
+    const clampedY = Math.max(0, Math.min(rect.height, rawY));
+    showEditorContextMenuAt(rect.left + clampedX, rect.top + clampedY);
   } else if (typeof d.__mlHtmlNav === 'string') {
-    const tab = tabManager.getActiveTab();
-    if (tab.format === 'html' && !tab.isSourceMode && tab.filePath) {
-      const target = resolveRelativeHtmlLink(tab.filePath, d.__mlHtmlNav);
+    if (activeTab.filePath) {
+      const target = resolveRelativeHtmlLink(activeTab.filePath, d.__mlHtmlNav);
       if (target) void openFileAtPath(target);
     }
   }

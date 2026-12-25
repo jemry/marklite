@@ -1,12 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const invokeNativeMock = vi.fn();
+vi.mock('../../bridge', () => ({
+  invokeNative: (...args: unknown[]) => invokeNativeMock(...args),
+  onNativeEvent: () => () => {}
+}));
+
 import {
   buildChmUrl,
   filterToc,
   findTocRow,
+  mountChmView,
+  pageOf,
   pagesAsToc,
+  pruneChmTabState,
   tidyToc,
   topicKey,
   topicTitle,
+  unmountChmView,
   type ChmTocNode
 } from '../ChmViewer';
 
@@ -14,15 +25,17 @@ const leaf = (t: string, p: string): ChmTocNode => ({ t, p, c: [] });
 const group = (t: string, c: ChmTocNode[]): ChmTocNode => ({ t, p: '', c });
 
 describe('CHM topic keys and URLs', () => {
-  it('drops the fragment, leading slashes and letter case so two spellings of a page compare equal', () => {
+  it('drops the fragment, leading slashes, Windows backslashes and letter case', () => {
     expect(topicKey('a/b.html#top')).toBe('a/b.html');
     expect(topicKey('/A/B.HTML')).toBe('a/b.html');
+    expect(topicKey('html\\chapter1.htm#top')).toBe('html/chapter1.htm');
     expect(topicKey('#only-a-fragment')).toBe('');
   });
 
-  it('encodes every path segment on its own and keeps the fragment readable', () => {
+  it('encodes every path segment on its own, normalizes backslashes, and keeps the fragment readable', () => {
     expect(buildChmUrl('1a', 'zh-cn/topic_1.html')).toBe('mlchm://1a/zh-cn/topic_1.html');
     expect(buildChmUrl('1a', '/guide/a%20b.html#sec-2')).toBe('mlchm://1a/guide/a%2520b.html#sec-2');
+    expect(buildChmUrl('1a', 'html\\chapter 1.htm#top')).toBe('mlchm://1a/html/chapter%201.htm#top');
     expect(buildChmUrl('1a', '中文 目录.html')).toBe(
       `mlchm://1a/${encodeURIComponent('中文 目录')}.html`
     );
@@ -90,5 +103,75 @@ describe('CHM table of contents filter', () => {
   it('returns the tree untouched for an empty query and an empty list without any match', () => {
     expect(filterToc(tree, '   ')).toBe(tree);
     expect(filterToc(tree, '不存在的词')).toEqual([]);
+  });
+});
+
+describe('CHM viewer lifecycle and initial nested TOC reveal', () => {
+  beforeEach(() => {
+    invokeNativeMock.mockReset();
+    pruneChmTabState([]);
+  });
+
+  it('auto-expands nested TOC groups for the initial page after async load, resets frame on unmount, and prunes closed tabs', async () => {
+    document.body.innerHTML = '<div id="root"><div id="tree"></div><iframe id="frame"></iframe></div>';
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = () => {};
+
+    try {
+      const tocNodes: ChmTocNode[] = [
+        group('Part 1', [
+          group('Chapter 1', [
+            leaf('Deep Page', 'html\\deep.htm#top')
+          ])
+        ]),
+        group('Part 2', [
+          group('Chapter 2', [
+            leaf('Other', 'html/other.htm')
+          ])
+        ])
+      ];
+      invokeNativeMock.mockResolvedValueOnce({ nodes: tocNodes });
+
+      const root = document.getElementById('root')!;
+      const tree = document.getElementById('tree')!;
+      const frame = document.getElementById('frame') as HTMLIFrameElement;
+
+      mountChmView({
+        tabId: 'tab-a',
+        bookId: 'book-nested',
+        home: 'html/deep.htm',
+        pages: ['html/deep.htm', 'html/other.htm'],
+        root,
+        tree,
+        frame,
+        filter: null
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const chapter1Item = [...tree.querySelectorAll('.ml-chm-toc-item.has-children')].find((el) =>
+        el.querySelector('.ml-chm-toc-link')?.textContent === 'Chapter 1'
+      );
+      const chapter2Item = [...tree.querySelectorAll('.ml-chm-toc-item.has-children')].find((el) =>
+        el.querySelector('.ml-chm-toc-link')?.textContent === 'Chapter 2'
+      );
+      expect(chapter1Item?.classList.contains('expanded')).toBe(true);
+      expect(chapter2Item?.classList.contains('expanded')).toBe(false);
+
+      const activeRow = tree.querySelector('.ml-chm-toc-row.active .ml-chm-toc-link');
+      expect(activeRow?.textContent).toBe('Deep Page');
+      expect(pageOf('tab-a')).toBe('html/deep.htm');
+
+      unmountChmView();
+      expect(frame.src).toBe('about:blank');
+
+      pruneChmTabState(['tab-b']);
+      expect(pageOf('tab-a')).toBeUndefined();
+    } finally {
+      unmountChmView();
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      document.body.innerHTML = '';
+    }
   });
 });
