@@ -39,6 +39,7 @@ import {
   AnnotationMark,
   buildRevisePrompt,
   clearAnnotationsInSelection,
+  hasAnnotationInSelection,
   removeAnnotationMarkById,
   restoreAnnotationsInEditor,
   serializeAnnotationsToMarkdown,
@@ -57,6 +58,17 @@ import {
   renderFrontmatterCard,
   serializeFrontmatter
 } from './editor/Frontmatter';
+import {
+  createSelectionToolbar,
+  hasSelectableText,
+  isDomSelectionBackward,
+  isRectVisibleInViewport,
+  measureTextareaSelectionRect,
+  offsetFrameSelectionRect,
+  pickBoundaryLineRect,
+  type Point as SelectionPoint,
+  type SelectionRect
+} from './editor/SelectionToolbar';
 import {
   AiMarkdownCompatExtension,
   formatShortDirPath,
@@ -194,7 +206,7 @@ const WELCOME_MD = `# 欢迎使用 MarkLite
 
 - **多标签管理**：\`⌘T\` / \`⌘N\` 新建标签 · \`⌘W\` 关闭当前标签 · \`⌘⇧[\` / \`⌘⇧]\` 或 \`⌃Tab\` 切换标签 · \`⌘1~9\` 直达标签
 - **保存 / 打开 / 源码模式**：\`⌘S\` / \`⌘O\`（支持多选文件）/ \`⌘/\`（切换 Markdown 源码模式）
-- **零挤压划词批注**：选中文字后 **右键** 或按 \`⌘⇧R\` 标红、\`⌘⇧H\` 高亮、\`⌘⇧M\` 写评论、\`⌘D\` 加书签、\`⌘⇧E\` 让 AI 生成解释
+- **零挤压划词批注**：选中文字后自动弹出 **快捷工具条**（也可 **右键**），或按 \`⌘⇧R\` 标红、\`⌘⇧H\` 高亮、\`⌘⇧M\` 写评论、\`⌘D\` 加书签、\`⌘⇧E\` 让 AI 生成解释
 - **多格式无损编辑**：直接打开 \`.json\`（支持实时语法校验与一键格式化）与 \`.txt\`，右键同样支持评论、AI 解释与数据总结（批注自动走外部侧存，原文件 0 污染）
 
 ## 2. 示例数据表格（选中后右键 → 📊 总结选中数据）
@@ -369,7 +381,7 @@ const editor = new Editor({
       inline: false,
       allowBase64: true
     }),
-    Placeholder.configure({ placeholder: '开始写作，或选中任意段落右键添加批注与 AI 总结...' }),
+    Placeholder.configure({ placeholder: '开始写作，或划词选中任意段落，快捷工具条即可添加批注与 AI 总结...' }),
     AnnotationMark,
     AiMarkdownCompatExtension,
     CleanClipboardExtension,
@@ -522,6 +534,8 @@ function captureActiveTabSnapshot(): TabSession {
  * Mount the currently active TabSession into the appropriate editor view (Markdown / HTML Sandbox / Code).
  */
 function mountActiveTabIntoEditors() {
+  // 上一份文档的选区对切换后的标签无意义，工具条必须随之收起
+  hideSelectionToolbar();
   isHydratingTab = true;
   try {
     const tab = tabManager.getActiveTab();
@@ -2643,6 +2657,17 @@ function getActiveSelectionInfo(): {
     const text = from !== to ? editor.state.doc.textBetween(from, to, ' ').trim() : '';
     return { tab, text, from, to };
   }
+  if (isCodeHighlightMode && (tab.format === 'json' || tab.format === 'code')) {
+    const domSel = window.getSelection();
+    const raw =
+      domSel && !domSel.isCollapsed && codePreviewEl.contains(domSel.anchorNode)
+        ? domSel.toString().trim()
+        : '';
+    if (!raw) return { tab, text: '', from: 0, to: 0 };
+    const idx = codeEditor.value.indexOf(raw);
+    const from = idx >= 0 ? idx : 0;
+    return { tab, text: raw, from, to: from + raw.length };
+  }
   if (tab.format === 'html' && !tab.isSourceMode) {
     const text = latestHtmlIframeSelection.trim();
     return { tab, text, from: 0, to: text.length };
@@ -2756,6 +2781,10 @@ function applyAnnotation(
   }
 }
 
+function annotationMatchesSelection(quote: string, selText: string): boolean {
+  return Boolean(quote && (quote === selText || selText.includes(quote)));
+}
+
 function clearSelectionAnnotation() {
   const tab = tabManager.getActiveTab();
   if (tab.format === 'markdown' && !tab.isSourceMode) {
@@ -2771,7 +2800,7 @@ function clearSelectionAnnotation() {
   } else {
     const sel = getActiveSelectionInfo();
     if (!sel.text) return;
-    tab.annotations = tab.annotations.filter(a => a.quote !== sel.text);
+    tab.annotations = tab.annotations.filter(a => !annotationMatchesSelection(a.quote, sel.text));
   }
   persistAnnotationsChange(tab);
   renderAnnotationsSidebar();
@@ -2793,8 +2822,8 @@ function renderAnnotationsSidebar() {
     empty.className = 'ml-empty-hint';
     empty.textContent =
       tab.format === 'markdown'
-        ? '选中正文右键即可标红、高亮、写评论或生成 AI 解释'
-        : `选中 ${tab.format.toUpperCase()} 片段右键可写评论或生成 AI 解释（自动外部侧存，0 污染原文件）`;
+        ? '划词选中正文即可标红、高亮、写评论或生成 AI 解释（也可右键）'
+        : `划词选中 ${tab.format.toUpperCase()} 片段即可写评论或生成 AI 解释（也可右键；自动外部侧存，0 污染原文件）`;
     list.appendChild(empty);
     return;
   }
@@ -3020,6 +3049,11 @@ function runPresetAction(preset: AiPreset) {
     selectedText = from !== to ? editor.state.doc.textBetween(from, to, '\n').trim() : '';
     lastRichSelectionRange = from !== to ? { from, to } : null;
     lastCodeSelectionRange = null;
+  } else if (isCodeHighlightMode && (tab.format === 'json' || tab.format === 'code')) {
+    selectedText = getRawSelectedText().trim();
+    const idx = selectedText ? codeEditor.value.indexOf(selectedText) : -1;
+    lastCodeSelectionRange = idx >= 0 ? { start: idx, end: idx + selectedText.length } : null;
+    lastRichSelectionRange = null;
   } else {
     const ta = tab.format === 'markdown' ? sourceEditor : codeEditor;
     const start = ta.selectionStart || 0;
@@ -3207,6 +3241,7 @@ function applyConfigToUI() {
   updateAnnotationStorageBadge(tabManager.getActiveTab());
   applyWordWrapUI();
   appEl.classList.toggle('hide-code-lines', config.codeBlockLineNumbers === false);
+  if (config.selectionToolbar === false) hideSelectionToolbar();
   renderDocTimes(tabManager.getActiveTab());
 
   // Sync Copilot model selector safely
@@ -3271,13 +3306,74 @@ window.addEventListener('message', (e) => {
   const d = e.data as Record<string, unknown>;
   if (typeof d.__mlHtmlSel === 'string') {
     latestHtmlIframeSelection = d.__mlHtmlSel;
+    if (!hasSelectableText(d.__mlHtmlSel)) hideSelectionToolbar();
     updateSelectionStatsUI();
   } else if (d.__mlHtmlReady === true) {
     syncAnnotationsToHtmlPreview(activeTab);
   } else if (d.__mlHtmlDismissMenu === true) {
     ctxMenuEl.classList.add('hidden');
+    hideSelectionToolbar();
     closeTabMenu();
     treeMenuEl.classList.add('hidden');
+    exportPopEl.classList.add('hidden');
+    newTabPopEl.classList.add('hidden');
+    projectPopEl.classList.add('hidden');
+    composerEl.classList.add('hidden');
+    composerState = null;
+    syncPopOpenClass();
+  } else if (d.__mlHtmlSelEnd && typeof d.__mlHtmlSelEnd === 'object') {
+    const end = d.__mlHtmlSelEnd as { text?: unknown; rect?: unknown };
+    if (typeof end.text === 'string' && end.text.trim()) {
+      latestHtmlIframeSelection = end.text;
+      const fr = htmlFrameEl.getBoundingClientRect();
+      const frameRect = { left: fr.left, top: fr.top, right: fr.right, bottom: fr.bottom };
+      // iframe 内容不可信：矩形分量逐一校验；滚出 iframe 可视区时不弹，结构非法则退回 iframe 中心
+      const mapped = offsetFrameSelectionRect(end.rect, frameRect);
+      if (mapped) {
+        scheduleSelectionToolbar(undefined, mapped);
+      } else {
+        const raw = end.rect as Record<string, unknown> | null;
+        const allFinite =
+          Boolean(raw && typeof raw === 'object') &&
+          ['left', 'right', 'top', 'bottom'].every(
+            (k) => typeof raw![k] === 'number' && Number.isFinite(raw![k] as number)
+          );
+        if (!allFinite) {
+          scheduleSelectionToolbar(undefined, {
+            left: fr.left + fr.width / 2,
+            right: fr.left + fr.width / 2,
+            top: fr.top + fr.height / 2,
+            bottom: fr.top + fr.height / 2 + 22
+          });
+        } else {
+          hideSelectionToolbar();
+        }
+      }
+    }
+  } else if (d.__mlHtmlScroll && typeof d.__mlHtmlScroll === 'object') {
+    if (!selectionToolbar.isVisible() && !selectionToolbarTimer) return;
+    const payload = d.__mlHtmlScroll as { text?: unknown; rect?: unknown };
+    if (typeof payload.text === 'string') latestHtmlIframeSelection = payload.text;
+    if (typeof payload.text !== 'string' || !hasSelectableText(payload.text)) {
+      hideSelectionToolbar();
+      return;
+    }
+    const fr = htmlFrameEl.getBoundingClientRect();
+    const mapped = offsetFrameSelectionRect(payload.rect, {
+      left: fr.left,
+      top: fr.top,
+      right: fr.right,
+      bottom: fr.bottom
+    });
+    if (mapped && config.selectionToolbar !== false) {
+      if (selectionToolbarTimer) {
+        window.clearTimeout(selectionToolbarTimer);
+        selectionToolbarTimer = 0;
+      }
+      selectionToolbar.show(mapped);
+    } else {
+      hideSelectionToolbar();
+    }
   } else if (d.__mlHtmlCtx && typeof d.__mlHtmlCtx === 'object') {
     const ctx = d.__mlHtmlCtx as { text?: unknown; clientX?: unknown; clientY?: unknown };
     if (typeof ctx.text === 'string') {
@@ -3339,10 +3435,16 @@ function getSelectedCleanMarkdown(): string {
   );
 }
 
+let lastStatsSelKey = '';
+
 function renderUnifiedWordAndLineStatus() {
   const rawSel = getRawSelectedText();
   const tab = tabManager.getActiveTab();
   const isRichMd = tab.format === 'markdown' && !tab.isSourceMode;
+  const nextKey = `${isRichMd ? 1 : 0}:${latestDocTotalWords}:${latestDocTotalLines}:${rawSel}`;
+  if (nextKey === lastStatsSelKey) return;
+  lastStatsSelKey = nextKey;
+
   if (!rawSel) {
     sbWordsEl.textContent = `${latestDocTotalWords} 字`;
     sbWordsEl.removeAttribute('title');
@@ -3439,11 +3541,13 @@ function showEditorContextMenuAt(clientX: number, clientY: number) {
   const supportsVisualHighlight = (tab.format === 'markdown' || tab.format === 'html') && !tab.isSourceMode;
   ctxRichSwatchGroupEl.classList.toggle('hidden', !supportsVisualHighlight);
 
-  const x = Math.min(clientX, window.innerWidth - 245);
-  const y = Math.min(clientY, window.innerHeight - 380);
+  ctxMenuEl.classList.remove('hidden');
+  const menuW = ctxMenuEl.offsetWidth || 235;
+  const menuH = ctxMenuEl.offsetHeight || 360;
+  const x = Math.min(clientX, window.innerWidth - menuW - 8);
+  const y = Math.min(clientY, window.innerHeight - menuH - 8);
   ctxMenuEl.style.left = `${Math.max(8, x)}px`;
   ctxMenuEl.style.top = `${Math.max(8, y)}px`;
-  ctxMenuEl.classList.remove('hidden');
   syncPopOpenClass();
 }
 
@@ -3456,6 +3560,216 @@ editorMount.addEventListener('contextmenu', showEditorContextMenu);
 sourceEditor.addEventListener('contextmenu', showEditorContextMenu);
 codeWorkspaceEl.addEventListener('contextmenu', showEditorContextMenu);
 
+// ── Selection Toolbar: 划词自动浮现快捷工具条（右键菜单的免右键入口，动作全部复用原函数） ──
+// 松开鼠标后稍等再弹：等双击 / 三击连选与 ProseMirror 选区同步落定，避免闪一下又变位
+const SELECTION_TOOLBAR_SHOW_DELAY_MS = 90;
+// 与 .ml-sel-bar 的高度 + 间距一致，用于把接力打开的评论框 / 完整菜单放到工具条下方
+const SELECTION_TOOLBAR_DROP_OFFSET = 34;
+const selectionToolbarEl = document.getElementById('ml-sel-bar')!;
+let selectionToolbarTimer = 0;
+let isSelectingInEditor = false;
+let suppressNextCtxOutsideClick = false;
+const selectionToolbar = createSelectionToolbar(selectionToolbarEl, {
+  supportsVisualHighlight: () => {
+    const tab = tabManager.getActiveTab();
+    return (tab.format === 'markdown' || tab.format === 'html') && !tab.isSourceMode;
+  },
+  hasSelectionAnnotation: () => {
+    const tab = tabManager.getActiveTab();
+    if (isViewOnlyFormat(tab.format)) return false;
+    const sel = getActiveSelectionInfo();
+    if (tab.format === 'markdown' && !tab.isSourceMode) {
+      return (
+        hasAnnotationInSelection(editor) ||
+        (Boolean(sel.text) && tab.annotations.some(a => a.quote === sel.text))
+      );
+    }
+    return Boolean(sel.text) && tab.annotations.some(a => annotationMatchesSelection(a.quote, sel.text));
+  },
+  onAction: (action, origin, anchor) => {
+    if (action === 'clear') {
+      clearSelectionAnnotation();
+    } else if (action === 'more') {
+      // mousedown 即刻弹出菜单，吸收紧随其后松手派发的那一次 click，避免刚打开就被关闭
+      suppressNextCtxOutsideClick = true;
+      const pt = anchor ?? { x: origin.x, y: origin.y + SELECTION_TOOLBAR_DROP_OFFSET };
+      showEditorContextMenuAt(pt.x, pt.y);
+    } else if (action === 'comment' || action === 'tag') {
+      openAnnotationComposer(action, { x: origin.x, y: origin.y + SELECTION_TOOLBAR_DROP_OFFSET });
+    } else {
+      applyAnnotation(action);
+    }
+  },
+  onContextMenu: (point) => showEditorContextMenuAt(point.x, point.y)
+});
+
+function hideSelectionToolbar() {
+  if (selectionToolbarTimer) {
+    window.clearTimeout(selectionToolbarTimer);
+    selectionToolbarTimer = 0;
+  }
+  selectionToolbar.hide();
+}
+
+function isSelectableEditorTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.closest?.('#ml-sel-bar') || el.closest?.('#ml-frontmatter-host') || el.closest?.('.ml-code-gutter')) {
+    return false;
+  }
+  const tab = tabManager.getActiveTab();
+  if (isViewOnlyFormat(tab.format)) return false;
+  return (
+    editorMount.contains(el) ||
+    sourceEditor.contains(el) ||
+    codeEditor.contains(el) ||
+    codePreviewEl.contains(el) ||
+    el === scrollerEl
+  );
+}
+
+/**
+ * 选区活动端（head）所在行的矩形（视口坐标）；没有可用选区或已滚出可视区时返回 null。
+ * - 富文本：使用 selection.head（跟随正向/反向划选松手端）并校验 scrollerEl 可视边界；
+ * - 代码高亮预览 / DOM 兜底：仅限定在 editorMount 或 codePreviewEl 内并按方向取首/末行；
+ * - 源码 / 代码文本框：通过离屏镜像精确测量，无布局或超长文本时退回夹紧后的鼠标点。
+ */
+function resolveSelectionRect(mouse?: SelectionPoint): SelectionRect | null {
+  const tab = tabManager.getActiveTab();
+  if (isViewOnlyFormat(tab.format) || !hasSelectableText(getRawSelectedText())) return null;
+  // HTML 预览的选区在沙箱 iframe 里，宿主拿不到坐标，只能由 iframe 主动上报
+  if (tab.format === 'html' && !tab.isSourceMode) return null;
+
+  const bounds = scrollerEl.getBoundingClientRect();
+  const hasViewportBounds = bounds.width > 0 && bounds.height > 0;
+
+  if (tab.format === 'markdown' && !tab.isSourceMode) {
+    const { anchor, head, empty } = editor.state.selection;
+    if (empty) return null;
+    try {
+      const end = editor.view.coordsAtPos(head);
+      if (end.bottom > end.top || end.right > end.left) {
+        const backward = head < anchor;
+        const rect: SelectionRect = {
+          left: end.left,
+          right: end.right,
+          top: end.top,
+          bottom: end.bottom,
+          anchorX: backward ? end.left : end.right
+        };
+        if (hasViewportBounds && !isRectVisibleInViewport(rect, bounds)) return null;
+        return rect;
+      }
+    } catch { /* 坐标不可用时退到 DOM 选区 */ }
+  }
+
+  const domSel = window.getSelection();
+  if (
+    domSel &&
+    !domSel.isCollapsed &&
+    domSel.anchorNode &&
+    domSel.rangeCount > 0 &&
+    (editorMount.contains(domSel.anchorNode) || codePreviewEl.contains(domSel.anchorNode))
+  ) {
+    const edge = pickBoundaryLineRect(domSel.getRangeAt(0).getClientRects(), isDomSelectionBackward(domSel));
+    if (edge) {
+      if (hasViewportBounds && !isRectVisibleInViewport(edge, bounds)) return null;
+      return edge;
+    }
+  }
+
+  if (
+    (tab.format === 'markdown' && tab.isSourceMode) ||
+    ((tab.format === 'json' || tab.format === 'text' || tab.format === 'code' || tab.format === 'html') &&
+      !isCodeHighlightMode)
+  ) {
+    const activeTa = tab.format === 'markdown' ? sourceEditor : codeEditor;
+    const measured = measureTextareaSelectionRect(activeTa);
+    if (measured) {
+      if (hasViewportBounds && !isRectVisibleInViewport(measured, bounds)) return null;
+      return measured;
+    }
+  }
+
+  if (!mouse) return null;
+  const cx = hasViewportBounds ? Math.min(Math.max(mouse.x, bounds.left + 8), bounds.right - 8) : mouse.x;
+  const cy = hasViewportBounds ? Math.min(Math.max(mouse.y, bounds.top + 8), bounds.bottom - 8) : mouse.y;
+  return { left: cx, right: cx, top: cy - 20, bottom: cy + 2, anchorX: cx };
+}
+
+function scheduleSelectionToolbar(mouse?: SelectionPoint, presetRect?: SelectionRect) {
+  if (selectionToolbarTimer) window.clearTimeout(selectionToolbarTimer);
+  selectionToolbarTimer = window.setTimeout(() => {
+    selectionToolbarTimer = 0;
+    if (config.selectionToolbar === false) return;
+    const rect = presetRect || resolveSelectionRect(mouse);
+    if (rect) {
+      selectionToolbar.show(rect);
+    } else {
+      selectionToolbar.hide();
+    }
+  }, SELECTION_TOOLBAR_SHOW_DELAY_MS);
+}
+
+// 重新按下鼠标（点击别处 / 开始新的选择）时立即收起，并记录本次划选是否从编辑面起手
+document.addEventListener('mousedown', (e) => {
+  suppressNextCtxOutsideClick = false;
+  if ((e.target as HTMLElement | null)?.closest?.('#ml-sel-bar')) return;
+  if (selectionToolbarTimer || selectionToolbar.isVisible()) hideSelectionToolbar();
+  isSelectingInEditor = e.button === 0 && isSelectableEditorTarget(e.target);
+}, true);
+
+// 全局收口 mouseup：鼠标拖到正文左右留白、行号栏或侧边栏外松手也能正常弹出工具条
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 0 || !isSelectingInEditor) return;
+  isSelectingInEditor = false;
+  scheduleSelectionToolbar({ x: e.clientX, y: e.clientY });
+});
+window.addEventListener('blur', () => {
+  isSelectingInEditor = false;
+});
+document.addEventListener('dragend', () => {
+  isSelectingInEditor = false;
+});
+
+// 选区变化（折叠 / 删改 / 键盘扩选）时即时收起或重新定位（无 300ms 盲窗）
+document.addEventListener('selectionchange', () => {
+  const tab = tabManager.getActiveTab();
+  if (tab.format === 'html' && !tab.isSourceMode) return;
+  if (!selectionToolbar.isVisible() && !selectionToolbarTimer) return;
+  if (!hasSelectableText(getRawSelectedText())) {
+    hideSelectionToolbar();
+    return;
+  }
+  if (selectionToolbar.isVisible()) scheduleSelectionToolbar();
+});
+
+// macOS WKWebView 下 <textarea> 键盘删改与方向键可能不派发 document selectionchange，单独兜底
+[sourceEditor, codeEditor].forEach((ta) => {
+  ta.addEventListener('input', () => {
+    if (selectionToolbarTimer || selectionToolbar.isVisible()) hideSelectionToolbar();
+  });
+  ta.addEventListener('keyup', () => {
+    if (!selectionToolbarTimer && !selectionToolbar.isVisible()) return;
+    if (!hasSelectableText(getRawSelectedText())) {
+      hideSelectionToolbar();
+    } else if (selectionToolbar.isVisible()) {
+      scheduleSelectionToolbar();
+    }
+  });
+});
+
+scrollerEl.addEventListener('scroll', () => {
+  if (selectionToolbar.isVisible()) scheduleSelectionToolbar();
+}, { passive: true });
+codeEditor.addEventListener('scroll', () => {
+  if (selectionToolbar.isVisible()) scheduleSelectionToolbar();
+}, { passive: true });
+window.addEventListener('resize', hideSelectionToolbar);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && (selectionToolbarTimer || selectionToolbar.isVisible())) hideSelectionToolbar();
+}, true);
+
 document.addEventListener('contextmenu', (e) => {
   const t = e.target as HTMLElement;
   if (!t.closest('.ml-tab-item') && !t.closest('#ml-tab-menu')) {
@@ -3465,6 +3779,10 @@ document.addEventListener('contextmenu', (e) => {
 
 document.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
+  if (suppressNextCtxOutsideClick) {
+    suppressNextCtxOutsideClick = false;
+    if (!t.closest('#ml-ctx-menu')) return;
+  }
   if (!t.closest('#ml-ctx-menu')) ctxMenuEl.classList.add('hidden');
   if (!t.closest('#ml-export-pop') && !t.closest('#btn-export')) exportPopEl.classList.add('hidden');
   if (!t.closest('#ml-new-tab-pop') && !t.closest('#btn-tab-add-menu')) newTabPopEl.classList.add('hidden');
@@ -3490,8 +3808,21 @@ function syncPopOpenClass() {
     !settingsModalEl.classList.contains('hidden') ||
     !updateModalEl.classList.contains('hidden') ||
     Boolean(histEl && !histEl.classList.contains('hidden'));
-  appEl.classList.toggle('pop-open', anyOpen);
   if (anyOpen) {
+    // 完整菜单 / 评论框 / 弹窗接管了选区操作，划词工具条不再叠加显示
+    hideSelectionToolbar();
+  }
+  // 仅当真正挂载了 HTML / CHM 沙箱 iframe 时才切换根容器 .pop-open 并刷布局，
+  // 避免在普通 Markdown / 代码编辑模式下触发全树样式重算与强制同步 reflow。
+  const hasIframeSurface =
+    !htmlWorkspaceEl.classList.contains('hidden') || !chmWorkspaceEl.classList.contains('hidden');
+  if (!hasIframeSurface) {
+    if (appEl.classList.contains('pop-open')) appEl.classList.remove('pop-open');
+    return;
+  }
+  const changed = appEl.classList.contains('pop-open') !== anyOpen;
+  appEl.classList.toggle('pop-open', anyOpen);
+  if (anyOpen && changed) {
     // Force synchronous layout flush so sandboxed OOPIF hit-test surface detaches immediately
     void htmlWorkspaceEl.offsetHeight;
   }
@@ -3898,6 +4229,7 @@ tableBarEl.addEventListener('click', (e) => {
 
 // ── Markdown Source Mode, HTML Sandbox Toggle & TXT/JSON Code Editor Wiring ──
 function toggleSourceMode() {
+  hideSelectionToolbar();
   const tab = tabManager.getActiveTab();
   if (tab.format === 'html') {
     if (tab.isSourceMode) {
@@ -4058,6 +4390,7 @@ btnCodeCopyEl.addEventListener('click', () => {
 });
 
 function toggleCodeHighlightPreview() {
+  hideSelectionToolbar();
   const tab = tabManager.getActiveTab();
   if (tab.format !== 'json' && tab.format !== 'code') return;
   isCodeHighlightMode = !isCodeHighlightMode;

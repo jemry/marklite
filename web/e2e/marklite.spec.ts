@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 async function seedVirtualWorkspace(page: Page) {
   await page.addInitScript(() => {
@@ -1677,6 +1677,220 @@ test.describe('MarkLite End-to-End UI Suite', () => {
     await frame.locator('#next-link').click();
     await expect(page.locator('#doc-title')).toHaveText('errors.html');
     await expect(frame.locator('h1')).toHaveText('错误码参考');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('22. Selection toolbar: appears above a drag-selected range with zero editor DOM pollution, acts in one click, dismisses cleanly, honours its setting, works in source mode & HTML sandbox', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+
+    await seedVirtualWorkspace(page);
+    await page.goto('/');
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await expect(page.locator('#doc-title')).toHaveText('alpha.md');
+
+    const bar = page.locator('#ml-sel-bar');
+    const paragraph = page.locator('#ml-editor-mount p').first();
+
+    /** Real mouse drag across part of a line, the way a user selects text */
+    async function dragSelect(target: Locator, y: number, fromX: number, toX: number) {
+      const box = (await target.boundingBox())!;
+      await page.mouse.move(box.x + fromX, box.y + y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + toX, box.y + y, { steps: 8 });
+      await page.mouse.up();
+    }
+
+    await expect(bar).toBeHidden();
+
+    // 1) Drag-select in WYSIWYG -> toolbar appears ABOVE the selection, selection & focus intact
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveAttribute('role', 'toolbar');
+    const geometry = await page.evaluate(() => {
+      const barBox = document.getElementById('ml-sel-bar')!.getBoundingClientRect();
+      const selBox = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      const pm = document.querySelector('.ProseMirror') as HTMLElement;
+      return {
+        barBottom: barBox.bottom,
+        barLeft: barBox.left,
+        selTop: selBox.top,
+        selRight: selBox.right,
+        selText: window.getSelection()!.toString(),
+        focused: document.activeElement === pm,
+        polluted: Boolean(pm.querySelector('#ml-sel-bar')) || pm.innerHTML.includes('ml-sel-')
+      };
+    });
+    expect(geometry.selText.trim().length).toBeGreaterThan(3);
+    expect(geometry.barBottom).toBeLessThanOrEqual(geometry.selTop);
+    // Horizontally centred on the selection end
+    expect(Math.abs(geometry.barLeft + (await bar.boundingBox())!.width / 2 - geometry.selRight)).toBeLessThan(2);
+    expect(geometry.focused).toBe(true);
+    expect(geometry.polluted).toBe(false);
+
+    // 2) One click on "荧光高亮" -> inline mark applied, toolbar closes itself; clear button stays hidden before marking
+    await expect(bar.locator('[data-sel-ann="clear"]')).toBeHidden();
+    await bar.locator('[data-sel-ann="yellow"]').click();
+    await expect(bar).toBeHidden();
+    // The range spans bold + inline-code nodes, so one annotation is rendered as several <mark> spans sharing one id
+    await expect(page.locator('#ml-editor-mount mark.ml-ann[data-ann-style="yellow"]').first()).toBeVisible();
+    const yellowIds = await page.evaluate(
+      () => new Set(Array.from(document.querySelectorAll('#ml-editor-mount mark.ml-ann[data-ann-style="yellow"]')).map(el => el.getAttribute('data-ann-id'))).size
+    );
+    expect(yellowIds).toBe(1);
+    await expect(page.locator('#marks-count')).toHaveText('1');
+
+    // 2b) Re-select marked text -> dynamic "✕" clear button shows up and clears it in one click
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar.locator('[data-sel-ann="clear"]')).toBeVisible();
+    await bar.locator('[data-sel-ann="clear"]').click();
+    await expect(bar).toBeHidden();
+    await expect(page.locator('#marks-count')).toHaveText('0');
+
+    // Re-apply yellow mark so subsequent assertions verify non-destructive dismiss
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar.locator('[data-sel-ann="clear"]')).toBeHidden();
+    await bar.locator('[data-sel-ann="yellow"]').click();
+    await expect(page.locator('#marks-count')).toHaveText('1');
+
+    // 2c) Backward drag released outside the left boundary of #ml-editor-mount still opens near the left head
+    await dragSelect(paragraph, 12, 180, -30);
+    await expect(bar).toBeVisible();
+    const backwardGeom = await page.evaluate(() => {
+      const barBox = document.getElementById('ml-sel-bar')!.getBoundingClientRect();
+      const selBox = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return {
+        barCenterX: barBox.left + barBox.width / 2,
+        selLeft: selBox.left,
+        selRight: selBox.right
+      };
+    });
+    expect(Math.abs(backwardGeom.barCenterX - backwardGeom.selLeft)).toBeLessThan(
+      Math.abs(backwardGeom.barCenterX - backwardGeom.selRight)
+    );
+    await page.keyboard.press('Escape');
+    await expect(bar).toBeHidden();
+
+    // 3) Escape dismisses without annotating
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(bar).toBeHidden();
+    await expect(page.locator('#marks-count')).toHaveText('1');
+
+    // 4) Clicking back into the text dismisses without annotating and places the caret normally
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar).toBeVisible();
+    const pBox = (await paragraph.boundingBox())!;
+    await page.mouse.click(pBox.x + pBox.width - 6, pBox.y + 12);
+    await expect(bar).toBeHidden();
+    await expect(page.locator('#marks-count')).toHaveText('1');
+
+    // 5) Comment via the toolbar hands over to the composer with the selected quote
+    await dragSelect(paragraph, 12, 4, 150);
+    await bar.locator('[data-sel-ann="comment"]').click();
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+    await expect(page.locator('#ml-comp-quote')).toContainText('本模块');
+    await page.locator('#ml-comp-input').fill('划词工具条一键评论');
+    await page.locator('#ml-comp-save').click();
+    await expect(page.locator('#marks-count')).toHaveText('2');
+
+    // 6) "More" opens the full right-click menu
+    await dragSelect(paragraph, 12, 4, 150);
+    await bar.locator('[data-sel-ann="more"]').click();
+    await expect(page.locator('#ml-ctx-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 7) Toggling source mode via Meta+/ hides an active toolbar immediately; source mode hides swatches
+    await dragSelect(paragraph, 12, 4, 150);
+    await expect(bar).toBeVisible();
+    await page.keyboard.press('Meta+/');
+    await expect(page.locator('#ml-source-editor')).toBeVisible();
+    await expect(bar).toBeHidden();
+    // Line 1 of the raw text is `---` (3 chars wide): target the body line by its measured row height instead
+    const srcLine = await page.locator('#ml-source-editor').evaluate((ta: HTMLTextAreaElement) => {
+      const cs = getComputedStyle(ta);
+      const lineIdx = ta.value.split('\n').findIndex(l => l.includes('本模块实现了'));
+      return { x: parseFloat(cs.paddingLeft) + 2, y: parseFloat(cs.paddingTop) + (lineIdx + 0.5) * parseFloat(cs.lineHeight) };
+    });
+    await dragSelect(page.locator('#ml-source-editor'), srcLine.y, srcLine.x, srcLine.x + 120);
+    await expect(bar).toBeVisible();
+    await expect(bar.locator('[data-sel-ann="red"]')).toBeHidden();
+    await expect(bar.locator('[data-sel-ann="yellow"]')).toBeHidden();
+    await expect(bar.locator('[data-sel-ann="comment"]')).toBeVisible();
+    await expect(bar.locator('[data-sel-ann="explain"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(bar).toBeHidden();
+    await page.click('#btn-source');
+
+    // 7b) JSON syntax-highlight preview mode: toolbar comment reads #ml-code-preview selection instead of hidden textarea
+    const jsonBody = JSON.stringify({ service: 'marklite', timeoutMs: 3000 }, null, 2);
+    await page.evaluate(([p, c]) => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      vfs[p] = c;
+      localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+    }, ['/workspace/sample-toolbar.json', jsonBody]);
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/sample-toolbar.json' }));
+    await expect(page.locator('#doc-title')).toHaveText('sample-toolbar.json');
+    await page.click('#btn-code-highlight-toggle');
+    await expect(page.locator('#ml-code-preview')).toBeVisible();
+    await dragSelect(page.locator('#ml-code-preview'), 36, 12, 160);
+    await expect(bar).toBeVisible();
+    await expect(bar.locator('[data-sel-ann="red"]')).toBeHidden();
+    await bar.locator('[data-sel-ann="comment"]').click();
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+    await expect(page.locator('#ml-comp-quote')).toContainText('service');
+    await page.locator('#ml-comp-input').fill('高亮预览划词评论');
+    await page.locator('#ml-comp-save').click();
+    await expect(page.locator('#marks-count')).toHaveText('1');
+
+    // 8) HTML sandbox preview: iframe reports the selection end, toolbar overlays the frame and stays clickable
+    const htmlBody = '<!doctype html><html><body><h1>Sandbox Report</h1><p id="p1">接口超时默认值为 3000 毫秒，请按需配置重试策略。</p></body></html>';
+    await page.evaluate(([p, c]) => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      vfs[p] = c;
+      localStorage.setItem('marklite_vfs', JSON.stringify(vfs));
+    }, ['/workspace/report.html', htmlBody]);
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/report.html' }));
+    await expect(page.locator('#doc-title')).toHaveText('report.html');
+    const frame = page.frameLocator('#ml-html-frame');
+    await expect(frame.locator('#p1')).toBeVisible();
+    await dragSelect(frame.locator('#p1'), 14, 10, 170);
+    await expect(bar).toBeVisible();
+    // The preview is NOT torn down while the toolbar is up (unlike full popovers)
+    await expect(page.locator('#ml-html-workspace')).toBeVisible();
+    await expect(page.locator('.ml-app')).not.toHaveClass(/pop-open/);
+    await bar.locator('[data-sel-ann="comment"]').click();
+    await expect(page.locator('#ml-ann-composer')).toBeVisible();
+    await page.locator('#ml-comp-input').fill('沙箱预览划词评论');
+    await page.locator('#ml-comp-save').click();
+    await expect(page.locator('#marks-count')).toHaveText('1');
+    await expect(frame.locator('mark.ml-html-ann[data-ann-style="comment"]')).toHaveCount(1);
+    const untouched = await page.evaluate(() => {
+      const vfs = JSON.parse(localStorage.getItem('marklite_vfs') || '{}');
+      return vfs['/workspace/report.html'] as string;
+    });
+    expect(untouched).toBe(htmlBody);
+
+    // 9) Setting switch turns the toolbar off and persists
+    await page.click('#btn-settings');
+    await page.click('[data-cfg-tab="general"]');
+    const toggle = page.locator('#cfg-toggle-selection-toolbar');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('marklite_config') || '{}').selectionToolbar)).toBe(false);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#ml-settings-modal')).toBeHidden();
+
+    await page.evaluate(() => window.__mlEvent?.('openFile', { path: '/workspace/alpha.md' }));
+    await dragSelect(paragraph, 12, 4, 150);
+    await page.waitForTimeout(250);
+    await expect(bar).toBeHidden();
+    // Right-click menu still works with the toolbar switched off
+    await page.locator('#ml-editor-mount').click({ button: 'right' });
+    await expect(page.locator('#ml-ctx-menu')).toBeVisible();
 
     expect(errors).toEqual([]);
   });

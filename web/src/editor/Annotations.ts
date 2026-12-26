@@ -237,6 +237,24 @@ export function removeAnnotationMarkById(editor: Editor, annId: string): void {
 }
 
 /**
+ * Check whether the current ProseMirror selection overlaps any existing annotation mark.
+ */
+export function hasAnnotationInSelection(editor: Editor): boolean {
+  const { from, to } = editor.state.selection;
+  if (from === to) return false;
+  let found = false;
+  editor.state.doc.nodesBetween(from, to, (node) => {
+    if (found) return false;
+    if (node.isText && node.marks.some(m => m.type.name === 'annotation')) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+/**
  * Collect and unset all annotation marks overlapping the current selection, returning removed IDs.
  */
 export function clearAnnotationsInSelection(editor: Editor): string[] {
