@@ -726,10 +726,20 @@ html, body {
 .ml-ctx-menu, .ml-export-pop, .ml-slash-menu {
   position: fixed; z-index: 120; min-width: 215px; padding: 5px;
   transform: translateZ(0);
+  contain: layout style;
   background: var(--chrome-bg); backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
   border: 0.5px solid var(--border-strong); border-radius: 10px;
   box-shadow: var(--shadow-pop);
+}
+/* 预热常驻右键菜单图层：避免 WKWebView 每次点击「⋯」都冷建 CABackdropLayer 造成掉帧 */
+.ml-ctx-menu.hidden {
+  display: block !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  left: -9999px !important;
+  top: -9999px !important;
 }
 .ml-ctx-sec { font-size: 10.5px; font-weight: 600; color: var(--ink-3); padding: 4px 8px 3px; }
 .ml-ctx-colors { display: flex; gap: 5px; padding: 3px 6px 6px; }
@@ -753,6 +763,39 @@ html, body {
 }
 .ml-ctx-item kbd { font: 500 11px var(--font-ui); color: var(--ink-3); }
 .ml-ctx-div { height: 0.5px; background: var(--border); margin: 4px 6px; }
+
+/* 划词快捷工具条：选中即浮现，独立于编辑器 DOM（不进 ProseMirror，正文零污染） */
+.ml-sel-bar {
+  position: fixed; z-index: 118; display: flex; align-items: center; gap: 2px;
+  height: 30px; padding: 3px 5px; box-sizing: border-box;
+  transform: translateZ(0);
+  contain: layout style;
+  background: var(--chrome-bg); backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  border: 0.5px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow-pop);
+  user-select: none; -webkit-user-select: none;
+}
+.ml-sel-bar.hidden {
+  display: flex !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  left: -9999px !important;
+  top: -9999px !important;
+}
+.ml-sel-btn {
+  height: 22px; min-width: 28px; padding: 0 7px; border: 0; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--ink-1);
+  font: 600 12.5px/1 var(--font-ui); cursor: pointer;
+}
+.ml-sel-btn:hover, .ml-sel-btn:active, .ml-sel-btn.is-pressed { background: var(--mac-accent); color: #fff; }
+.ml-sel-btn.red { color: #d93025; background: rgba(217, 48, 37, 0.12); }
+.ml-sel-btn.yellow { background: rgba(255, 204, 0, 0.32); }
+.ml-sel-btn.clear { color: var(--ink-2); font-size: 12px; }
+.ml-sel-btn.clear:hover, .ml-sel-btn.clear:active, .ml-sel-btn.clear.is-pressed { background: var(--mac-danger); color: #fff; }
+.ml-sel-btn.more { color: var(--ink-2); font-size: 15px; line-height: 1; min-width: 30px; padding: 0 7px; }
+.ml-sel-div { width: 0.5px; height: 15px; background: var(--border-strong); margin: 0 3px; flex-shrink: 0; }
 
 /* Hover Annotation Popover */
 .ml-ann-pop {
@@ -1566,7 +1609,8 @@ html, body {
   }
   .ml-titlebar, .ml-tabbar, .ml-code-bar, .ml-sidebar, .ml-copilot, .ml-statusbar,
   .ml-find-bar, .ml-diff-card, .ml-table-bar, .ml-ctx-menu,
-  .ml-ann-pop, .ml-export-pop, .ml-toast, .ml-code-toolbar, .ml-fm-actions, .ml-editor-caret {
+  .ml-ann-pop, .ml-export-pop, .ml-toast, .ml-code-toolbar, .ml-fm-actions, .ml-editor-caret, .ml-sel-bar,
+  .ml-ctx-menu.hidden, .ml-sel-bar.hidden {
     display: none !important;
   }
   .ml-editor-scroller { padding: 12px 24px !important; }

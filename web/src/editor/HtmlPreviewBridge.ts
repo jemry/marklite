@@ -2,7 +2,8 @@
  * Safe HTML sandbox preview bridge:
  * - Injects `<base href="marklite://local-doc/...">` so relative CSS/images/fonts render cleanly
  *   while keeping `<iframe sandbox="allow-scripts">` (opaque null origin, zero bridge privilege).
- * - Relays text selection, right-click coordinates, and relative `.html/.htm` link clicks to host.
+ * - Relays text selection, selection-end rect (for the selection toolbar), right-click coordinates,
+ *   and relative `.html/.htm` link clicks to host.
  * - Renders non-destructive `<mark class="ml-html-ann">` highlights & scroll-to-quote inside preview.
  */
 
@@ -128,6 +129,71 @@ const PREVIEW_BRIDGE_SCRIPT = `<script data-ml-preview-bridge>(function(){
   document.addEventListener('mousedown', function(e){
     if (e.button === 0) post({ __mlHtmlDismissMenu: true });
   });
+
+  function isBackwardSel(sel){
+    if (!sel || !sel.anchorNode || !sel.focusNode) return false;
+    if (sel.anchorNode === sel.focusNode) return sel.focusOffset < sel.anchorOffset;
+    return Boolean(sel.anchorNode.compareDocumentPosition(sel.focusNode) & Node.DOCUMENT_POSITION_PRECEDING);
+  }
+
+  function measureSelRect(fallbackEvent){
+    try {
+      var sel = window.getSelection();
+      if (sel && sel.rangeCount && !sel.isCollapsed) {
+        var backward = isBackwardSel(sel);
+        var rects = sel.getRangeAt(0).getClientRects();
+        if (backward) {
+          for (var j = 0; j < rects.length; j++) {
+            var rf = rects[j];
+            if (rf && (rf.width > 0 || rf.height > 0)) {
+              return { left: rf.left, right: rf.right, top: rf.top, bottom: rf.bottom, anchorX: rf.left };
+            }
+          }
+        } else {
+          for (var i = rects.length - 1; i >= 0; i--) {
+            var rc = rects[i];
+            if (rc && (rc.width > 0 || rc.height > 0)) {
+              return { left: rc.left, right: rc.right, top: rc.top, bottom: rc.bottom, anchorX: rc.right };
+            }
+          }
+        }
+      }
+    } catch (err) { /* keep the mouse-point fallback */ }
+    if (fallbackEvent) {
+      return {
+        left: fallbackEvent.clientX,
+        right: fallbackEvent.clientX,
+        top: fallbackEvent.clientY - 20,
+        bottom: fallbackEvent.clientY + 2,
+        anchorX: fallbackEvent.clientX
+      };
+    }
+    return null;
+  }
+
+  // 划词结束：上报选区松手端所在行的矩形（iframe 视口坐标，含方向锚点），宿主换算后弹出快捷工具条
+  document.addEventListener('mouseup', function(e){
+    if (e.button !== 0) return;
+    var text = currentSel();
+    if (!text || !text.trim()) return;
+    var r = measureSelRect(e);
+    if (r) post({ __mlHtmlSelEnd: { text: text, rect: r } });
+  });
+
+  // 滚动同步：捕获页面及局部滚动容器 scroll，按帧上报最新选区矩形
+  var scrollRaf = 0;
+  window.addEventListener('scroll', function(){
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(function(){
+      scrollRaf = 0;
+      var text = currentSel();
+      if (!text || !text.trim()) {
+        post({ __mlHtmlScroll: { text: '', rect: null } });
+      } else {
+        post({ __mlHtmlScroll: { text: text, rect: measureSelRect(null) } });
+      }
+    });
+  }, true);
 
   document.addEventListener('contextmenu', function(e){
     e.preventDefault();

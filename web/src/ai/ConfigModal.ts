@@ -242,6 +242,22 @@ function renderGeneralGroupedCards(
               >外部侧存隔离</button>
             </div>
           </div>
+
+          <div class="ml-mac-row">
+            <div class="ml-mac-row-info">
+              <div class="ml-mac-row-label">划词自动显示快捷工具条</div>
+              <div class="ml-mac-row-desc">选中文字后自动浮现标红、高亮、评论、标签与 AI 解释按钮；关闭后仍可右键或用快捷键</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${config.selectionToolbar !== false ? 'true' : 'false'}"
+              class="ml-mac-switch ${config.selectionToolbar !== false ? 'on' : ''}"
+              id="cfg-toggle-selection-toolbar"
+            >
+              <span class="ml-mac-switch-knob"></span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -342,6 +358,12 @@ function renderGeneralGroupedCards(
 
   container.querySelector<HTMLButtonElement>('#cfg-toggle-doc-times')?.addEventListener('click', () => {
     config.showDocTimes = config.showDocTimes === false;
+    onChange({ ...config });
+    renderSettingsModal(container, config, 'general', callbacks);
+  });
+
+  container.querySelector<HTMLButtonElement>('#cfg-toggle-selection-toolbar')?.addEventListener('click', () => {
+    config.selectionToolbar = config.selectionToolbar === false;
     onChange({ ...config });
     renderSettingsModal(container, config, 'general', callbacks);
   });
