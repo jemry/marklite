@@ -27,6 +27,8 @@ export interface AiPreset {
 export interface AppConfig {
   theme: 'github' | 'night';
   annotationStorage: 'inline_comment' | 'sidecar';
+  /** Show the floating quick toolbar automatically after selecting text (absent = enabled) */
+  selectionToolbar?: boolean;
   activeModelId: string;
   wordWrap: boolean;
   /** Show line numbers on code blocks in rich (WYSIWYG) Markdown mode */
@@ -44,6 +46,7 @@ export interface AppConfig {
 export const DEFAULT_CONFIG: AppConfig = {
   theme: 'github',
   annotationStorage: 'inline_comment',
+  selectionToolbar: true,
   activeModelId: 'deepseek',
   wordWrap: true,
   codeBlockLineNumbers: true,
